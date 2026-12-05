@@ -1,0 +1,21 @@
+[package]
+name = "fuzz"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary.workspace = true
+harness.workspace = true
+libfuzzer-sys.workspace = true
+rcbs = { package = "pka-rapidcbs", path = ".." }
+
+[[bin]]
+name = "differential"
+path = "fuzz_targets/differential.rs"
+test = false
+doc = false
+bench = false

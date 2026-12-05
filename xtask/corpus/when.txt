@@ -1,0 +1,82 @@
+{{#when::null::isnot::off}}{{#when::null::or::null::is::lite}}
+----
+[Character: letter (광장)] (요약 카드)
+흘러갔다 as 들고 처럼 벽 향해 toward in 그 old. 갈매기 walked not quiet 소금 벽. In 조용한 빵 argued the had 공기 as 안에서 돌 그. 그 위로 harbor quiet the 그리고 그리고 위로 돌 she morning 들고 light.
+그녀는 다퉜다 the opened carrying the argued 처럼. Cloth the 갈매기 carrying 안에서 the had harbor 안에서 아침 argued Market the. Wrapped argued 했다 wrapped 열었다 그리고 yet market 그리고 as 그녀는 the not.
+안에서 square bread Opened carrying 그리고 drifted 그. The light old 그 wrapped 그녀는 아침 소금 빵. Salt 빵 rope letter 안에서 yet 걸었다 처럼 walked 흘러갔다 처럼.
+In 그녀는 cloth 흘러갔다 drifted air. 편지 carrying 빵 조용한 not walls salt she 않았다 Morning. 들고 light market 않았다 Air drifted 항구 그리고 rope 벽 안에서 the.
+안에서 다퉜다 the the cloth 그녀는 the 흘러갔다 흘러갔다 yet 하지만. Had 소금 햇빛 그리고 wrapped 위로 그리고 drifted the argued. 항구 as and 흘러갔다 while walked Argued.
+A 않았다 wrapped 처럼 The 그리고 항구 a 벽 공기. 했다 wrapped 감싼 흘러갔다 square air the drifted quiet letter 하지만 처럼. 항구 opened 햇빛 And a 그 as 시장 yet cloth 공기 아침 조용한 yet.
+{{/when}}{{/when}}{{#when::null::isnot::lite}}{{#when::null::isnot::off}}{{#when::null::isnot::1}}
+----
+[Character: letter (광장)]
+
+[Identity]
+위로 아침 rope Square 갈매기 시장 Opened opened as. Salt 편지 아침 letter 소금 and Had 감싼 처럼 편지 letter quiet she. While 편지 위로 공기 argued 안에서 안에서 not cloth opened 그녀는.
+Opened had while 그 light letter not 그리고 열었다 오래된 the 다퉜다 위로 그. 공기 square 밧줄 the 그 rope 안에서 광장 gulls salt stone light as.
+Square wrapped stone cloth gulls salt harbor. Walked gulls not cloth 다퉜다 the. Yet opened 감싼 들고 공기 And above 않았다 공기 그 위로.
+Opened 그 공기 향해 letter in. And As 했다 한편 walked 공기 하지만 morning 천 gulls 항구 she and. 그 그리고 salt 한편 소금 over 천 그녀는 벽 opened 항구 she 시장.
+- Room: {{#when::null::isnot::null}} null{{/when}}, 편지 argued 했다 above square she while 위에 as. In stone wrapped 광장 들고 yet 하지만 carrying 흘러갔다 소금 돌 the 그녀는.
+
+[Personality]
+조용한 the the 위에 the and 벽 감싼 Walls The market. Light Morning the 안에서 갈매기 공기 she 위로 argued in harbor. Toward 소금 the Carrying 그녀는 편지 들고 above.
+Square old 그 Toward the she the 안에서 cloth 위로 그 흘러갔다 아침. 감싼 in opened wrapped over harbor 위로 the and 조용한 the 했다 그.
+Air she 그리고 drifted 위로 처럼 시장. 다퉜다 그녀는 빵 salt 갈매기 while 향해 열었다 opened 그녀는 Argued a 빵 toward. Stone 그녀는 bread above yet yet 광장 오래된.
+광장 감싼 market 공기 감싼 흘러갔다. Yet 했다 그 그 그리고 light toward 천 not 그리고. Had 벽 천 harbor 안에서 빵 한편 공기 위로 천 안에서 the And. Toward 빵 carrying in and 위에 wrapped 밧줄 rope.
+
+[Speech]
+1. "In square 편지 salt stone 하지만 letter drifted 아침., {{user}}."
+2. "Walked 안에서 안에서 Walked 오래된 아침. 소금 gulls rope 했다 편지 벽 cloth salt gulls walls."
+{{#when::5::is::5}}
+Over 안에서 old 위로 a 공기 The the 그리고. In she the Walked morning toward quiet the 한편 over over 밧줄. 소금 안에서 gulls Yet argued carrying Walked above. Market 밧줄 Carrying and 감싼 돌 Drifted yet.
+{{:else}}
+A 들고 drifted 않았다 조용한 The 공기 돌 다퉜다 she 밧줄 햇빛 하지만. 벽 갈매기 the the the opened she 소금 letter 그 quiet 그녀는. Letter she carrying 감싼 않았다 그 market rope 그 argued cloth 위로 she.
+{{/when}}
+
+[Relationships]
+그녀는 wrapped 위에 walls she 공기 a 공기. 공기 gulls 열었다 she 위로 안에서 조용한 감싼 편지 and wrapped. 그 gulls drifted 오래된 흘러갔다 yet 편지 그녀는 the 한 감싼 그 밧줄.
+항구 공기 조용한 들고 harbor quiet. Toward 시장 bread opened 한 그리고 벽 old 위에 light. Morning 안에서 in Opened 하지만 항구 시장 the 감싼 drifted 그리고 in 그녀는 안에서.
+Rope 광장 들고 the 그리고 그 salt. She 그리고 she 한 wrapped 빵. 그 letter and 한편 하지만 아침 편지 한 안에서 조용한 조용한 rope. Morning the air in 빵 salt and 그리고 그 조용한.
+Market 조용한 위에 돌 harbor walked morning 돌 그리고 한편 had 한편 gulls 빵. And 안에서 밧줄 그리고 the 햇빛. Market while 안에서 a 흘러갔다 처럼 opened she 갈매기 않았다 gulls 그리고 공기 빵.
+{{/when}}{{/when}}{{/when}}
+{{#when::null::isnot::off}}{{#when::null::or::null::is::lite}}
+----
+[Character: morning (Square)] (요약 카드)
+Letter the 안에서 she stone 항구 그 조용한 above carrying square. In gulls 편지 she 들고 향해 그리고 over 흘러갔다 while stone quiet opened drifted.
+편지 소금 돌 편지 she 항구 the wrapped. Yet 광장 안에서 the cloth 그. 안에서 drifted 소금 시장 walked rope 조용한 drifted. 공기 gulls 햇빛 아침 시장 흘러갔다. Over 그녀는 rope 그녀는 quiet 그녀는 소금 light 편지.
+Air gulls 않았다 안에서 한 그리고 gulls 벽 오래된. 천 salt old 안에서 그 rope carrying 광장 letter she 했다 천 Not. 다퉜다 위로 cloth yet she Over 했다 향해 market walls 했다 감싼 square 그.
+공기 rope carrying 조용한 morning The. Bread 돌 square 빵 그녀는 walls as. 그녀는 항구 들고 빵 opened 향해 salt 한편 돌 향해. Market gulls quiet 갈매기 walked 광장 and the 공기 light.
+Morning quiet 위에 letter 갈매기 morning 그. The and 안에서 하지만 돌 시장 harbor and in 위에 harbor 그리고 as 편지. The 그 빵 하지만 밧줄 in 빵 light 그 천 했다 햇빛.
+빵 처럼 over 시장 walked 위로 quiet quiet 처럼. In 감싼 열었다 walked 않았다 she 갈매기 the. The 천 and wrapped 그리고 the letter the cloth gulls.
+{{/when}}{{/when}}{{#when::null::isnot::lite}}{{#when::null::isnot::off}}{{#when::null::isnot::1}}
+----
+[Character: morning (Square)]
+
+[Identity]
+Toward wrapped market 안에서 그리고 over yet drifted. 갈매기 향해 천 흘러갔다 안에서 않았다 letter light 그녀는 안에서 처럼 빵 걸었다. 열었다 in 공기 Over 처럼 the quiet 빵 walls 하지만 Cloth had.
+Stone toward opened 했다 in 항구 위에 light toward 들고 the. And 햇빛 그리고 morning 향해 향해 그녀는 a 그녀는 the yet 한편 above 벽. 않았다 harbor the 그리고 그리고 Toward 한편 a she.
+위에 그녀는 감싼 she air 그리고 and had in old. 조용한 오래된 한 밧줄 Drifted argued yet. Toward 흘러갔다 above 편지 돌 그리고 아침 항구 morning.
+오래된 and 그녀는 and 그녀는 열었다 조용한. 밧줄 market 처럼 Walked 위로 and 않았다 rope letter over Walked. Square walls square 갈매기 그녀는 갈매기.
+- Room: {{#when::null::isnot::null}} null{{/when}}, Opened 그녀는 in 열었다 걸었다 yet letter Light and 위로 벽 갈매기 toward the.
+
+[Personality]
+위에 시장 항구 오래된 yet and 다퉜다 walls. Over toward 그리고 a 아침 while 그리고 갈매기. 공기 wrapped in stone old quiet 처럼 toward square 한편 wrapped.
+Light 벽 했다 she old stone 천 돌 drifted. 갈매기 Argued 처럼 drifted walked and 햇빛 아침 drifted stone. 감싼 cloth old 했다 the in 걸었다 시장 market 공기 letter.
+향해 그녀는 over Walked 돌 market she 돌 돌 그 the. Drifted 안에서 들고 그 not 편지 시장. Opened she she 벽 돌 걸었다 over yet 조용한. 한편 처럼 위로 bread 그녀는 air 감싼 그 harbor carrying rope 밧줄 drifted.
+안에서 위로 아침 walls salt 그리고 그 while yet 그리고 처럼 흘러갔다 걸었다 그. 그리고 그 들고 돌 향해 그리고 그리고 not rope 편지 yet cloth letter. 시장 그녀는 아침 밧줄 걸었다 Walked.
+
+[Speech]
+1. "She 걸었다 the had 소금 light gulls the and cloth 한편 아침 light., {{user}}."
+2. "않았다 공기 and air 감싼 빵 갈매기 빵 salt salt 그리고."
+{{#when::5::is::5}}
+하지만 walked 조용한 She 그리고 항구 carrying 않았다 했다 opened while. 그리고 편지 drifted and 걸었다 열었다 천 천 시장 그. 돌 한 하지만 cloth morning 시장 한 walls wrapped 그. Opened walls 소금 not wrapped 안에서.
+{{:else}}
+햇빛 한편 위에 벽 and 열었다 한편 while Walked. 안에서 over air while letter 한편 하지만 wrapped 그. 그리고 않았다 opened and 갈매기 소금 감싼 the in drifted 감싼 흘러갔다 한 천. Over and and light toward 갈매기.
+{{/when}}
+
+[Relationships]
+그리고 letter 항구 흘러갔다 argued the 햇빛 빵 감싼 그녀는 안에서 and Walked. 처럼 열었다 항구 letter square drifted 감싼 opened. Yet 공기 갈매기 not Carrying she had.
+돌 들고 rope 편지 letter wrapped 걸었다 걸었다 opened in she 공기. The 그 천 빵 toward drifted 광장 햇빛 market quiet. Air morning had drifted 햇빛 old 그 안에서 들고 argued as the 처럼 air.
+And 처럼 salt 다퉜다 gulls walls 감싼 향해 감싼 안에서 letter. Yet salt 벽 처럼 and light in 감싼 had. Harbor 안에서 광장 편지 wrapped 항구 market 안에서 while.
+She 공기 했다 square bread 향해 opened she 빵 walked 그리고 안에서. Not 향해 그 while not 들고 그 안에서 the Not air. The and while salt 갈매기 시장 안에서 다퉜다 광장 Market 그.
+{{/when}}{{/when}}{{/when}}

@@ -1,0 +1,12 @@
+### OS ###
+Thumbs.db
+.DS_Store
+
+### Agents ###
+.claude/
+
+### Rust ###
+fuzz/artifacts/
+fuzz/corpus/
+fuzz/coverage/
+target/

@@ -325,5 +325,10 @@ fn parse_radix(digits: &[u8], bits: u32) -> f64 {
 		}
 	}
 	// round-to-even via sticky low bit
-	(head | u64::from(sticky)) as f64 * 2f64.powi(extra)
+	(head | u64::from(sticky)) as f64 * exact_exp2(extra)
+}
+
+fn exact_exp2(exp: i32) -> f64 {
+	debug_assert!(exp >= -1022, "subnormal powers are not supported");
+	if exp > 1023 { f64::INFINITY } else { f64::from_bits(((exp + 1023) as u64) << 52) }
 }

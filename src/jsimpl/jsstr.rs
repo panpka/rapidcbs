@@ -277,7 +277,7 @@ impl JsStr {
 		let (words, tail) = self.0.as_chunks::<8>();
 		let words: usize =
 			words.iter().map(|&w| continuations(u64::from_le_bytes(w)) as usize).sum();
-		let tail = tail.iter().filter(|&&b| super::is_continuation(b)).count();
+		let tail = tail.iter().filter(|&&b| is_continuation(b)).count();
 		self.len() - words - tail
 	}
 
@@ -360,7 +360,7 @@ impl JsStr {
 	/// Returns `true` if byte offset `at` (`<= len`) starts a code unit or is
 	/// the end of the string.
 	fn is_boundary(&self, at: usize) -> bool {
-		self.0.get(at).is_none_or(|&b| !super::is_continuation(b))
+		self.0.get(at).is_none_or(|&b| !is_continuation(b))
 	}
 
 	pub fn is_unit_boundary(&self, at: usize) -> bool {
@@ -677,7 +677,7 @@ impl JsStr {
 
 	/// Returns an iterator over the byte offsets where each code unit starts.
 	fn unit_starts(&self) -> impl Iterator<Item = usize> + '_ {
-		(0..self.0.len()).filter(|&at| !super::is_continuation(self.0[at]))
+		(0..self.0.len()).filter(|&at| !is_continuation(self.0[at]))
 	}
 
 	/// Byte offset where the code unit at index `index` starts; `None` if out
@@ -704,7 +704,7 @@ impl JsStr {
 		}
 		// target lies in this word or the tail
 		for (offset, &b) in bytes[at..].iter().enumerate() {
-			if !super::is_continuation(b) {
+			if !is_continuation(b) {
 				if left == 0 {
 					return Some(at + offset);
 				}
@@ -752,9 +752,8 @@ impl JsStr {
 	/// `(unit, byte_len)`.
 	fn unit_before(&self, end: usize) -> Option<(u16, usize)> {
 		// CESU-8 units are at most 3 bytes
-		let start = (end.saturating_sub(3)..end)
-			.rev()
-			.find(|&at| !super::is_continuation(self.0[at]))?;
+		let start =
+			(end.saturating_sub(3)..end).rev().find(|&at| !is_continuation(self.0[at]))?;
 		self.unit_at(start)
 	}
 
@@ -787,6 +786,11 @@ impl JsStr {
 		}
 		out.push_utf8(&map(&run));
 	}
+}
+
+#[inline(always)]
+fn is_continuation(b: u8) -> bool {
+	b & 0xC0 == 0x80
 }
 
 #[inline(always)]

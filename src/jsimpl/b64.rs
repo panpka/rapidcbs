@@ -131,7 +131,11 @@ fn decode_tail(chars: impl Iterator<Item = u8>, out: &mut Vec<u8>) {
 mod tests {
 	use super::*;
 
-	/// Slow reference decoder for tests
+	/// Simple reference decoder matching Node.js `Buffer.from(s, 'base64')`.
+	///
+	/// Processes every UTF-16 code unit directly without lookup tables or fast
+	/// paths, using only the low 8 bits (`unit as u8`) of each unit. Tests compare
+	/// the optimized [`decode`] against this function.
 	fn decode_ref(s: &JsStr) -> Vec<u8> {
 		let mut bytes = Vec::new();
 		let (mut acc, mut bits) = (0u32, 0);
@@ -156,53 +160,230 @@ mod tests {
 		bytes
 	}
 
-	/// Fast decode = reference decode on cases
+	/// Verifies [`encode`] against RFC 4648 Section 10 test vectors and a
+	/// 256-byte input containing every byte value (`0..=255`) from Node.js.
 	#[test]
-	fn matches_reference() {
-		let cases = [
-			"",
-			"A",
-			"AB",
-			"ABC",
-			"ABCD",
-			"ABCDE",
-			"ABCDEFGH",
-			"ABCDEFGHI",
-			"YQ==",
-			"YWI=",
-			"YWJj",
-			"QUFBQQ==",
-			"QUFBQUFBQQ==",
-			"====",
-			"A=B",
-			"YQ=AAAA",
-			"AB-_+/CD",
-			"QUFB\r\nQUFB\nQUFB==",
-			"QU\nFBQUFB",
-			"!!QUFB!!",
-			"QUFB\u{0141}\u{0142}\u{0143}\u{0144}",
-			"\u{0141}\u{0142}\u{013D}\u{0143}",
-			"QUFB😀QUFB",
+	fn encode_vectors() {
+		// RFC 4648 section 10
+		let cases: &[(&[u8], &str)] = &[
+			(b"", ""),
+			(b"f", "Zg=="),
+			(b"fo", "Zm8="),
+			(b"foo", "Zm9v"),
+			(b"foob", "Zm9vYg=="),
+			(b"fooba", "Zm9vYmE="),
+			(b"foobar", "Zm9vYmFy"),
 		];
-		for case in cases {
-			let s = JsStr::from_utf8(case);
-			assert_eq!(decode(&s), decode_ref(&s), "{case:?}");
+		for &(raw, expected) in cases {
+			let mut out = JsString::new();
+			encode(raw, &mut out);
+			assert_eq!(*out, *expected, "{raw:?}");
 		}
+		// every byte value; from Node:
+		// Buffer.from([...Array(256).keys()]).toString('base64')
+		const ALL: &str = "\
+			AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEy\
+			MzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2Rl\
+			ZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeY\
+			mZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrL\
+			zM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+\
+			/w==";
+		let raw: Vec<u8> = (0..=255).collect();
+		let mut out = JsString::new();
+		encode(&raw, &mut out);
+		assert_eq!(*out, *ALL);
+	}
 
-		// lone surrogates and round-trip across sizes 0..=128
-		let mut s = JsString::from("QUFB");
-		s.push_unit(0xD841); // low byte 0x41 ('A')
-		s.push_unit(0xD842); // low byte 0x42 ('B')
-		s.push_unit(0xD83D); // low byte 0x3D ('=')
-		s.push_str("QUFB");
-		assert_eq!(decode(&s), decode_ref(&s));
+	/// Verifies both [`decode`] and [`decode_ref`] against fixed Node.js test
+	/// vectors.
+	///
+	/// Covers standard padding, missing or partial padding, incomplete trailing
+	/// bits, stopping at the first `=`, mixed standard and URL-safe alphabets,
+	/// ignored ASCII characters, non-ASCII UTF-16 low-byte truncation, surrogate
+	/// pairs, and lone surrogates.
+	#[test]
+	fn decode_vectors() {
+		let cases: &[(&str, &[u8])] = &[
+			("", &[]),
+			("Zg==", &[102]),
+			// missing or partial padding
+			("Zg=", &[102]),
+			("Zg", &[102]),
+			// dangling 6 bits
+			("Z", &[]),
+			("Zm9v", &[102, 111, 111]),
+			("Zm9vYg", &[102, 111, 111, 98]),
+			("Zm9vYmFy", &[102, 111, 111, 98, 97, 114]),
+			("Zm9vYmFy====", &[102, 111, 111, 98, 97, 114]),
+			// stops at first `=`
+			("YQ=AAAA", &[97]),
+			("A=B", &[]),
+			("====", &[]),
+			// URL-safe and standard alphabets mix
+			("-_8", &[251, 255]),
+			("+/8", &[251, 255]),
+			("-_+/", &[251, 255, 191]),
+			// skips whitespace and junk
+			("Zm9v\r\nYmFy", &[102, 111, 111, 98, 97, 114]),
+			(" Z m 9 v ", &[102, 111, 111]),
+			("!Zm9v!", &[102, 111, 111]),
+			("Zm\tlv", &[102, 105, 111]),
+			// non-ASCII: low byte of each unit (`Ł` = U+0141 -> `A`)
+			("QUFBŁłŃń", &[65, 65, 65, 0, 16, 131]),
+			// `Ľ` = U+013D -> `=`
+			("ŁłĽŃ", &[0]),
+			// `é` = U+00E9 -> junk
+			("Zm9vé", &[102, 111, 111]),
+			// `😀` = D83D DE00 -> `=`
+			("QUFB😀QUFB", &[65, 65, 65]),
+		];
+		for &(input, expected) in cases {
+			let s = JsStr::from_utf8(input);
+			assert_eq!(decode(&s), expected, "{input:?}");
+			assert_eq!(decode_ref(&s), expected, "reference: {input:?}");
+		}
+		// lone surrogates between `QUFB`s; from Node with `\uD841` etc.
+		let cases: &[(&[u16], &[u8])] = &[
+			(&[0xD841, 0xD842], &[65, 65, 65, 0, 20, 20, 20]),
+			(&[0xDC41, 0xD842, 0xD83D], &[65, 65, 65, 0]),
+		];
+		for &(units, expected) in cases {
+			let mut s = JsString::from("QUFB");
+			units.iter().for_each(|&unit| s.push_unit(unit));
+			s.push_str("QUFB");
+			assert_eq!(decode(&s), expected, "{s:?}");
+			assert_eq!(decode_ref(&s), expected, "reference: {s:?}");
+		}
+	}
 
-		for len in 0..=128 {
+	/// Tests transitions between the 16-byte fast path, 4-byte fast path,
+	/// ASCII skip loop, and [`decode_tail`].
+	///
+	/// Inserts whitespace, punctuation, `=`, non-ASCII characters, lone
+	/// surrogates, and a surrogate pair at every byte index (`0..=48`) of a
+	/// 48-digit valid Base64 string, checking that [`decode`] matches
+	/// [`decode_ref`].
+	#[test]
+	fn fast_path_boundaries() {
+		// 48 digits: three 16-digit chunks, no padding
+		let raw: Vec<u8> = (0..36).map(|i| (i * 73 + 5) as u8).collect();
+		let mut base = JsString::new();
+		encode(&raw, &mut base);
+		assert_eq!(base.len(), 48);
+		let disruptors: &[&[u16]] = &[
+			&[0x0A],                   // `\n`
+			&[0x0D, 0x0A],             // `\r\n`
+			&[0x20, 0x20, 0x0A],       // 3 junk bytes
+			&[0x20, 0x20, 0x20, 0x20], // 4 junk bytes
+			&[0x21],                   // `!`
+			&[0x3D],                   // `=`
+			&[0x00E9],                 // `é` -> junk low byte
+			&[0x0141],                 // `Ł` -> `A`
+			&[0x013D],                 // `Ľ` -> `=`
+			&[0xD841],                 // lone high surrogate -> `A`
+			&[0xDC2B],                 // lone low surrogate -> `+`
+			&[0xD83D, 0xDE00],         // `😀` -> `=`
+		];
+		for at in 0..=base.len() {
+			for &units in disruptors {
+				let mut s = base[..at].to_owned();
+				units.iter().for_each(|&unit| s.push_unit(unit));
+				s.push_str(&base[at..]);
+				assert_eq!(decode(&s), decode_ref(&s), "{s:?}");
+			}
+		}
+	}
+
+	/// Verifies output lengths and encode-decode round trips across consecutive
+	/// input sizes.
+	///
+	/// Checks:
+	/// - Unpadded Base64 digit strings of lengths `0..=70` decode to `len * 6 / 8`
+	///   bytes and match [`decode_ref`].
+	/// - Raw byte slices of lengths `0..=128` encode to `ceil(len / 3) * 4`
+	///   bytes and decode back to the original bytes.
+	#[test]
+	fn decode_lengths() {
+		// digits only: every 4 -> 3 bytes, dangling 6 bits dropped
+		for len in 0..=70 {
+			let s: String = DIGITS.iter().cycle().take(len).map(|&b| b as char).collect();
+			let s = JsStr::from_utf8(&s);
+			let out = decode(&s);
+			assert_eq!(out.len(), len * 6 / 8, "len {len}");
+			assert_eq!(out, decode_ref(&s), "len {len}");
+		}
+		for len in 0..=128usize {
 			let raw: Vec<u8> = (0..len).map(|i| (i * 37 + 13) as u8).collect();
 			let mut enc = JsString::new();
 			encode(&raw, &mut enc);
-			assert_eq!(decode(&enc), raw);
-			assert_eq!(decode(&enc), decode_ref(&enc));
+			assert_eq!(enc.len(), len.div_ceil(3) * 4, "len {len}");
+			assert_eq!(decode(&enc), raw, "len {len}");
 		}
+	}
+
+	/// Compares [`decode`] against [`decode_ref`] on 10,000 pseudo-random inputs.
+	///
+	/// Uses a fixed `xorshift64` seed so failures are reproducible. Each input
+	/// contains mostly valid Base64 digits (~90%) mixed with edge-case units
+	/// (~10%, such as `=`, whitespace, URL-safe digits, non-ASCII units, and
+	/// surrogates) so tests exercise both the ASCII fast paths and tail fallback.
+	#[test]
+	fn random_differential() {
+		// xorshift64; fixed seed for reproducible failures
+		let mut state = 0x9E37_79B9_7F4A_7C15u64;
+		let mut next = move || {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			state
+		};
+		let specials: &[&[u16]] = &[
+			&[0x3D],           // `=`
+			&[0x0A],           // `\n`
+			&[0x20],           // ` `
+			&[0x21],           // `!`
+			&[0x2D],           // `-`
+			&[0x5F],           // `_`
+			&[0x00E9],         // `é`
+			&[0x0141],         // `Ł`
+			&[0x013D],         // `Ľ`
+			&[0xD841],         // lone high surrogate
+			&[0xDC2B],         // lone low surrogate
+			&[0xD83D, 0xDE00], // `😀`
+		];
+		for _ in 0..10_000 {
+			let len = next() % 81;
+			let mut s = JsString::new();
+			for _ in 0..len {
+				let r = next();
+				// mostly digits so decoding reaches the fast paths
+				if r % 100 < 90 {
+					s.push_unit(u16::from(DIGITS[(r >> 8) as usize % 64]));
+				} else {
+					let units = specials[(r >> 8) as usize % specials.len()];
+					units.iter().for_each(|&unit| s.push_unit(unit));
+				}
+			}
+			assert_eq!(decode(&s), decode_ref(&s), "{s:?}");
+		}
+	}
+
+	/// Verifies that [`encode`] appends without modifying existing buffer
+	/// contents and emits only valid Base64 alphabet or `=` bytes.
+	#[test]
+	fn encode_appends() {
+		for prefix in ["", "head:", "Ł😀"] {
+			let mut out = JsString::from(prefix);
+			let start = out.len();
+			encode(b"foobar", &mut out);
+			encode(b"f", &mut out);
+			let prefix = JsStr::from_utf8(prefix);
+			assert_eq!(out[..start], *prefix);
+			assert_eq!(out[start..], *"Zm9vYmFyZg==");
+		}
+		let raw: Vec<u8> = (0..=255).rev().collect();
+		let mut out = JsString::new();
+		encode(&raw, &mut out);
+		assert!(out.as_bytes().iter().all(|&b| DECODE[usize::from(b)] < 64 || b == b'='));
 	}
 }

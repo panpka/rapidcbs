@@ -374,15 +374,14 @@ impl JsStr {
 		self.0.strip_prefix(&pat.as_ref().0).map(Self::from_bytes)
 	}
 
-	/// Returns an iterator over substrings separated by the non-empty delimiter
-	/// `pat`.
+	/// Returns an iterator over substrings separated by the delimiter `pat`,
+	/// like JS `s.split(pat)`.
 	///
-	/// Debug-asserts that `pat` is non-empty (JavaScript splits an empty
-	/// delimiter by UTF-16 code units).
+	/// An empty `pat` splits into one-code-unit substrings, like
+	/// [`split_units`](Self::split_units): surrogate pairs are split in two,
+	/// and an empty string yields nothing.
 	pub fn split<'a, P: AsRef<Self> + ?Sized>(&'a self, pat: &'a P) -> Split<'a> {
-		let pat = pat.as_ref();
-		debug_assert!(!pat.is_empty(), "JS splits an empty pattern by code units");
-		Split { rest: Some(self), pat }
+		Split { rest: Some(self), pat: pat.as_ref() }
 	}
 
 	/// Returns an iterator over one-code-unit substrings, like JS
@@ -818,6 +817,15 @@ impl<'a> Iterator for Split<'a> {
 	/// Next part; last part = rest
 	fn next(&mut self) -> Option<&'a JsStr> {
 		let rest = self.rest?;
+		if self.pat.is_empty() {
+			// `find("")` never advance
+			let Some((_, len)) = rest.unit_at(0) else {
+				self.rest = None;
+				return None;
+			};
+			self.rest = Some(&rest[len..]);
+			return Some(&rest[..len]);
+		}
 		match rest.split_once(self.pat) {
 			Some((part, rest)) => {
 				self.rest = Some(rest);

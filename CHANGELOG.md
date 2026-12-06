@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2] - 2026-12-07
+
+### Fixed
+
+- Eliminate quadratic (`O(n²)`) slowdown when unwinding deeply nested unclosed tags and blocks in `CompatFlags::COMPAT` mode by compacting the output buffer in linear time (#11, #12).
+
 ## [0.1.1] - 2026-12-06
 
 ### Added

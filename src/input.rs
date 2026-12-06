@@ -20,6 +20,7 @@ impl Default for Budget {
 	}
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompatFlags {
 	pub stack_limit: bool,
@@ -27,6 +28,7 @@ pub struct CompatFlags {
 	pub eager_when: bool,
 	pub eager_call: bool,
 	pub leak_funcs: bool,
+	pub leak_proto: bool,
 	pub render_throw: bool,
 	pub drop_visualize: bool,
 	pub div_timestamp: bool,
@@ -39,6 +41,7 @@ impl CompatFlags {
 		eager_when: false,
 		eager_call: false,
 		leak_funcs: false,
+		leak_proto: false,
 		render_throw: false,
 		drop_visualize: false,
 		div_timestamp: false,
@@ -49,6 +52,7 @@ impl CompatFlags {
 		eager_when: true,
 		eager_call: true,
 		leak_funcs: true,
+		leak_proto: true,
 		render_throw: true,
 		drop_visualize: true,
 		div_timestamp: true,

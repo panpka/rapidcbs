@@ -1,4 +1,43 @@
 //! JavaScript UTF-16 strings stored in CESU-8.
+//!
+//! JavaScript strings are sequences of 16-bit UTF-16 code units, which may
+//! contain unpaired surrogates (`0xD800..=0xDFFF`). Rust's [`str`] requires
+//! valid UTF-8 and cannot store unpaired surrogates directly.
+//!
+//! This module stores UTF-16 code units in CESU-8, an encoding that uses the
+//! 1–3 byte UTF-8 bit layout for every 16-bit code unit:
+//! - `0x0000..=0x007F` (ASCII): 1 byte (`0xxxxxxx`).
+//! - `0x0080..=0x07FF`: 2 bytes (`110xxxxx 10xxxxxx`).
+//! - `0x0800..=0xFFFF` (including surrogates `0xD800..=0xDFFF`): 3 bytes
+//!   (`1110xxxx 10xxxxxx 10xxxxxx`).
+//! - Supplementary characters (`U+10000..=U+10FFFF`): encoded as two 3-byte
+//!   surrogate code units (6 bytes total), instead of a single 4-byte UTF-8
+//!   sequence.
+//!
+//! # Key properties
+//!
+//! - **Zero-copy BMP interoperability**: Strings containing only BMP
+//!   non-surrogate characters (`U+0000..=U+D7FF`, `U+E000..=U+FFFF`) have the
+//!   exact same bytes in CESU-8 and UTF-8.
+//! - **JavaScript ordering**: Because CESU-8 encodes each UTF-16 code unit in
+//!   order-preserving form, raw bytewise equality and lexicographical ordering
+//!   match JavaScript UTF-16 string comparison.
+//! - **Byte offsets vs. code-unit indices**: Lengths (`len`), slice ranges, and
+//!   search offsets (`find`, `rfind`) are in **CESU-8 bytes**. JavaScript-style
+//!   index methods (`len_units`, `char_at`, `char_code_at`, `code_point_at`)
+//!   use **UTF-16 code-unit indices**.
+//! - **Code-unit boundaries**: Slicing is valid only at byte offsets where a
+//!   UTF-16 code unit starts (or at `len`). Because a supplementary character
+//!   is stored as two separate surrogate code units, a valid boundary exists
+//!   between its high and low surrogates.
+//!
+//! # Main types
+//!
+//! - [`JsStr`]: Borrowed CESU-8 string slice (analogous to [`str`]).
+//! - [`JsString`]: Owned, growable CESU-8 string (analogous to [`String`]).
+//! - [`JsSplit`]: Iterator over substrings returned by [`JsStr::split`].
+//! - [`Replacer`]: Pre-indexed match table for repeated `replaceAll`
+//!   substitutions.
 
 use std::borrow::{Borrow, Cow};
 use std::ops::{Deref, Index, Range, RangeFrom, RangeTo};
@@ -6,40 +45,48 @@ use std::ops::{Deref, Index, Range, RangeFrom, RangeTo};
 /// A borrowed slice of a JavaScript (UTF-16) string encoded in CESU-8.
 ///
 /// Each UTF-16 code unit is stored in 1–3 bytes using the UTF-8 bit layout:
-/// BMP non-surrogates match standard UTF-8, unpaired surrogates are preserved
-/// as 3-byte sequences, and supplementary characters (`U+10000` and above) are
-/// stored as two 3-byte surrogate code units rather than a 4-byte UTF-8
-/// sequence.
+/// - BMP non-surrogates (`U+0000..=U+D7FF`, `U+E000..=U+FFFF`) have the same
+///   bytes as standard UTF-8.
+/// - Unpaired surrogates (`0xD800..=0xDFFF`) are stored as 3-byte sequences.
+/// - Supplementary characters (`U+10000..=U+10FFFF`) are stored as two 3-byte
+///   surrogate code units (6 bytes total), not as a 4-byte UTF-8 sequence.
 ///
-/// Because CESU-8 preserves UTF-16 code unit ordering, bytewise equality and
-/// lexicographical ordering match JavaScript string semantics. Lengths,
-/// indices, and slice ranges are measured in CESU-8 bytes, not UTF-16 code
-/// units.
+/// Because CESU-8 preserves UTF-16 code-unit ordering, bytewise equality and
+/// lexicographical ordering match JavaScript string comparison.
+///
+/// Lengths ([`len`](Self::len)), search offsets ([`find`](Self::find),
+/// [`rfind`](Self::rfind)), and slice ranges are measured in **CESU-8 bytes**,
+/// not UTF-16 code units. Use [`len_units`](Self::len_units) for the UTF-16
+/// code-unit count (JavaScript `s.length`).
 ///
 /// The owned counterpart is [`JsString`].
 #[repr(transparent)]
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JsStr([u8]);
 
-/// Compares raw bytes directly; only matches BMP `str` values because
-/// supplementary characters differ between CESU-8 and UTF-8.
+/// Compares raw CESU-8 bytes directly against UTF-8 bytes.
+///
+/// Returns `true` only when both strings have identical bytes. Strings
+/// containing supplementary characters (`U+10000` and above) always return
+/// `false`, because CESU-8 encodes them as 6 bytes while UTF-8 encodes them as
+/// 4 bytes.
 impl PartialEq<str> for JsStr {
-	/// Bytewise compare with UTF-8 bytes
+	/// Returns `true` if `self` and `other` have identical raw bytes.
 	fn eq(&self, other: &str) -> bool {
 		self.0 == *other.as_bytes()
 	}
 }
 
-/// Slices by byte range.
+/// Slices a [`JsStr`] by a CESU-8 byte range (`start..end`).
 ///
 /// # Panics
 ///
-/// Panics if the range is inverted, out of bounds, or either bound does not lie
-/// on a code unit boundary.
+/// Panics if `range.start > range.end`, `range.end > self.len()`, or either
+/// bound does not lie on a UTF-16 code-unit boundary.
 impl Index<Range<usize>> for JsStr {
 	type Output = JsStr;
 
-	/// Byte-range slice
+	/// Returns the subslice for byte range `range`.
 	#[inline]
 	#[track_caller]
 	fn index(&self, range: Range<usize>) -> &JsStr {
@@ -47,15 +94,16 @@ impl Index<Range<usize>> for JsStr {
 	}
 }
 
-/// Slices from a byte offset to the end.
+/// Slices a [`JsStr`] from a CESU-8 byte offset to the end (`start..`).
 ///
 /// # Panics
 ///
-/// Panics if `start` is out of bounds or not on a code unit boundary.
+/// Panics if `range.start > self.len()` or `range.start` does not lie on a
+/// UTF-16 code-unit boundary.
 impl Index<RangeFrom<usize>> for JsStr {
 	type Output = JsStr;
 
-	/// Slice from byte `start` to end
+	/// Returns the subslice from byte offset `range.start` to the end.
 	#[inline]
 	#[track_caller]
 	fn index(&self, range: RangeFrom<usize>) -> &JsStr {
@@ -63,15 +111,16 @@ impl Index<RangeFrom<usize>> for JsStr {
 	}
 }
 
-/// Slices from the start to a byte offset.
+/// Slices a [`JsStr`] from the start to a CESU-8 byte offset (`..end`).
 ///
 /// # Panics
 ///
-/// Panics if `end` is out of bounds or not on a code unit boundary.
+/// Panics if `range.end > self.len()` or `range.end` does not lie on a UTF-16
+/// code-unit boundary.
 impl Index<RangeTo<usize>> for JsStr {
 	type Output = JsStr;
 
-	/// Slice from 0 to byte `end`
+	/// Returns the subslice from byte `0` to byte offset `range.end`.
 	#[inline]
 	#[track_caller]
 	fn index(&self, range: RangeTo<usize>) -> &JsStr {
@@ -79,15 +128,15 @@ impl Index<RangeTo<usize>> for JsStr {
 	}
 }
 
-/// Borrows a BMP-only `&str` as a [`JsStr`].
+/// Borrows a BMP-only [`str`] as a [`JsStr`] without allocating.
 ///
 /// # Panics
 ///
 /// Panics if `self` contains a supplementary character (`U+10000` or above),
-/// whose 4-byte UTF-8 form is not valid CESU-8. Use [`JsStr::from_utf8`] for
-/// arbitrary text.
+/// because its 4-byte UTF-8 sequence is not valid CESU-8. Use
+/// [`JsStr::from_utf8`] for arbitrary UTF-8 text.
 impl AsRef<JsStr> for str {
-	/// Reuse bytes as `JsStr`
+	/// Reinterprets the UTF-8 bytes of `self` as a [`JsStr`].
 	#[track_caller]
 	fn as_ref(&self) -> &JsStr {
 		assert!(self.bytes().all(|b| b < 0xF0), "supplementary character in {self:?}");
@@ -95,72 +144,86 @@ impl AsRef<JsStr> for str {
 	}
 }
 
-/// Borrows a BMP-only [`String`] as a [`JsStr`].
+/// Borrows a BMP-only [`String`] as a [`JsStr`] without allocating.
 ///
 /// # Panics
 ///
 /// Panics if `self` contains a supplementary character (`U+10000` or above).
+/// Use [`JsStr::from_utf8`] for arbitrary UTF-8 text.
 impl AsRef<JsStr> for String {
-	/// Via `str` impl
+	/// Delegates to `impl AsRef<JsStr> for str`.
 	#[track_caller]
 	fn as_ref(&self) -> &JsStr {
 		self.as_str().as_ref()
 	}
 }
 
+/// Identity borrow of a [`JsStr`].
 impl AsRef<JsStr> for JsStr {
-	/// Identity borrow
+	/// Returns `self`.
 	fn as_ref(&self) -> &JsStr {
 		self
 	}
 }
 
+/// Borrows an owned [`JsString`] as a [`JsStr`].
 impl AsRef<JsStr> for JsString {
-	/// Borrow as `JsStr`
+	/// Borrows the contents of `self` as a [`JsStr`].
 	fn as_ref(&self) -> &JsStr {
 		self
 	}
 }
 
+/// Borrows the underlying CESU-8 bytes of a [`JsStr`].
 impl AsRef<[u8]> for JsStr {
-	/// Borrow CESU-8 bytes
+	/// Returns the underlying CESU-8 byte slice.
 	fn as_ref(&self) -> &[u8] {
 		&self.0
 	}
 }
 
+/// Borrows the underlying CESU-8 bytes of a [`JsString`].
 impl AsRef<[u8]> for JsString {
-	/// Borrow CESU-8 bytes
+	/// Returns the underlying CESU-8 byte slice.
 	fn as_ref(&self) -> &[u8] {
 		&self.0
 	}
 }
 
+/// Borrows a [`JsString`] as a [`JsStr`] for map lookups and generic APIs.
 impl Borrow<JsStr> for JsString {
-	/// Borrow as `JsStr`
+	/// Borrows the contents of `self` as a [`JsStr`].
 	fn borrow(&self) -> &JsStr {
 		self
 	}
 }
 
+/// Creates an owned [`JsString`] by cloning the bytes of a [`JsStr`].
 impl ToOwned for JsStr {
 	type Owned = JsString;
 
-	/// Copy bytes into a `JsString`
+	/// Allocates a new [`JsString`] containing a copy of `self`.
 	fn to_owned(&self) -> JsString {
 		JsString(self.0.to_vec())
 	}
 }
 
+/// Formats a [`JsStr`] as UTF-8, replacing unpaired surrogates with `U+FFFD`.
 impl std::fmt::Display for JsStr {
-	/// Print as lossy UTF-8
+	/// Writes the lossy UTF-8 representation produced by
+	/// [`JsStr::to_string_lossy`].
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.write_str(&self.to_string_lossy())
 	}
 }
 
+/// Formats a [`JsStr`] as a quoted debug string.
+///
+/// Valid Unicode scalar values (including decoded surrogate pairs) are escaped
+/// with [`char::escape_debug`]. Unpaired surrogates are printed as `\u{xxxx}`
+/// using lowercase hexadecimal.
 impl std::fmt::Debug for JsStr {
-	/// Print quoted; lone surrogates as `\u{..}`
+	/// Writes a quoted debug representation of `self`.
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.write_str("\"").and_then(|_| {
 			char::decode_utf16(self.units())
@@ -176,9 +239,14 @@ impl std::fmt::Debug for JsStr {
 impl JsStr {
 	/// Converts a BMP-only string literal into a [`JsStr`] at compile time.
 	///
+	/// Because BMP non-surrogate characters have the same bytes in UTF-8 and
+	/// CESU-8, this performs no allocation or copying.
+	///
 	/// # Panics
 	///
-	/// Panics if `s` contains any supplementary character (`U+10000` or above).
+	/// Panics (at compile time in `const` contexts, or at runtime otherwise) if
+	/// `s` contains any supplementary character (`U+10000` or above, which
+	/// starts with a UTF-8 byte `>= 0xF0`).
 	pub const fn lit(s: &str) -> &Self {
 		let bytes = s.as_bytes();
 		let mut at = 0;
@@ -191,9 +259,10 @@ impl JsStr {
 
 	/// Converts a UTF-8 `&str` into a [`JsStr`].
 	///
-	/// Borrows `s` without allocating when it contains only BMP characters;
-	/// otherwise allocates a [`JsString`] with supplementary characters
-	/// re-encoded as CESU-8 surrogate pairs.
+	/// - If `s` contains only BMP characters (all UTF-8 bytes `< 0xF0`), returns
+	///   `Cow::Borrowed` directly over `s` with no allocation.
+	/// - Otherwise, allocates a [`JsString`] and re-encodes each 4-byte UTF-8
+	///   supplementary character as a 6-byte CESU-8 surrogate pair.
 	pub fn from_utf8(s: &str) -> Cow<'_, Self> {
 		if s.as_bytes().iter().fold(0, |max, &b| max.max(b)) < 0xF0 {
 			return Cow::Borrowed(Self::from_bytes(s.as_bytes()));
@@ -204,11 +273,14 @@ impl JsStr {
 		Cow::Owned(out)
 	}
 
-	/// Reinterprets valid CESU-8 bytes as a [`JsStr`].
+	/// Reinterprets a valid CESU-8 byte slice as a [`JsStr`].
 	///
-	/// Callers must pass valid CESU-8: [`as_str`](Self::as_str) and
-	/// [`JsString::into_string_lossy`] rely on it for `from_utf8_unchecked`.
-	/// Public slicing checks code unit boundaries via `check_range`.
+	/// # Invariants
+	///
+	/// Callers must pass valid CESU-8 bytes. Safe methods such as
+	/// [`as_str`](Self::as_str) and [`JsString::into_string_lossy`] rely on this
+	/// type invariant when calling `from_utf8_unchecked`. Public slicing enforces
+	/// code-unit boundaries through [`check_range`](Self::check_range).
 	#[inline(always)]
 	const fn from_bytes(bytes: &[u8]) -> &Self {
 		// SAFETY: #[repr(transparent)] over [u8].
@@ -220,10 +292,21 @@ impl JsStr {
 		&self.0
 	}
 
-	/// Borrows this string as UTF-8 if it contains no surrogates.
+	/// Borrows this string as a UTF-8 `&str` if it contains no surrogates.
 	///
-	/// Returns `None` for any string containing unpaired surrogates or
-	/// supplementary characters (stored as surrogate pairs).
+	/// Returns `None` if the string contains any surrogate code unit
+	/// (`0xD800..=0xDFFF`), including both unpaired surrogates and paired
+	/// surrogates representing supplementary characters.
+	///
+	/// # Implementation
+	///
+	/// In CESU-8, every surrogate code unit starts with byte `0xED` followed by
+	/// a second byte in `0xA0..=0xBF` (where bit 5, `0x20`, is `1`). The only
+	/// other code units starting with `0xED` are `U+D000..=U+D7FF`, whose second
+	/// byte is in `0x80..=0x9F` (bit 5 is `0`). Because `0xED` can never appear
+	/// as a continuation byte (`0x80..=0xBF`), checking whether any byte
+	/// immediately after `0xED` has bit 5 set detects all surrogates in one
+	/// branchless pass after the first `memchr(0xED)` hit.
 	pub fn as_str(&self) -> Option<&str> {
 		let surrogate = match memchr::memchr(0xED, &self.0) {
 			None => false,
@@ -246,9 +329,11 @@ impl JsStr {
 
 	/// Converts this string to UTF-8.
 	///
-	/// Borrows without allocating when valid UTF-8; otherwise combines valid
-	/// surrogate pairs into supplementary characters and replaces unpaired
-	/// surrogates with `U+FFFD` ([`char::REPLACEMENT_CHARACTER`]).
+	/// - If the string contains no surrogates (already valid UTF-8), returns
+	///   `Cow::Borrowed` without allocating.
+	/// - Otherwise, allocates a [`String`], combines valid surrogate pairs into
+	///   supplementary characters, and replaces each unpaired surrogate with
+	///   `U+FFFD` ([`char::REPLACEMENT_CHARACTER`]).
 	pub fn to_string_lossy(&self) -> Cow<'_, str> {
 		match self.as_str() {
 			Some(s) => Cow::Borrowed(s),
@@ -261,17 +346,24 @@ impl JsStr {
 		}
 	}
 
-	/// Returns `true` if the string has a byte length of zero.
+	/// Returns `true` if this string has length 0.
 	pub fn is_empty(&self) -> bool {
 		self.0.is_empty()
 	}
 
 	/// Returns the length in CESU-8 bytes (not UTF-16 code units).
+	///
+	/// Use [`len_units`](Self::len_units) to get the UTF-16 code-unit length
+	/// matching JavaScript `s.length`.
 	pub fn len(&self) -> usize {
 		self.0.len()
 	}
 
-	/// Returns the length in UTF-16 code units, like JS `s.length`.
+	/// Returns the length in UTF-16 code units, matching JavaScript `s.length`.
+	///
+	/// Runs in `O(self.len())` time by subtracting the number of CESU-8
+	/// continuation bytes from the total byte length, using 8-byte SWAR counting
+	/// over full words.
 	pub fn len_units(&self) -> usize {
 		// units = bytes - continuation bytes; SWAR over 8-byte words
 		let (words, tail) = self.0.as_chunks::<8>();
@@ -281,7 +373,10 @@ impl JsStr {
 		self.len() - words - tail
 	}
 
-	/// Returns an iterator over the UTF-16 code units of this string.
+	/// Returns an iterator over the UTF-16 code units (`u16`) of this string.
+	///
+	/// Surrogate pairs are yielded as two separate `u16` values (high surrogate
+	/// followed by low surrogate), and unpaired surrogates are yielded as-is.
 	pub fn units(&self) -> impl Iterator<Item = u16> + '_ {
 		let mut at = 0;
 		std::iter::from_fn(move || {
@@ -291,18 +386,24 @@ impl JsStr {
 		})
 	}
 
-	/// Returns an iterator over the code points of this string, like JS
-	/// `[...s]`. An unpaired surrogate is yielded as `Err`.
+	/// Returns an iterator over the Unicode code points of this string, matching
+	/// JavaScript `[...s]`.
+	///
+	/// Valid surrogate pairs are combined and yielded as `Ok(char)`. Each
+	/// unpaired surrogate is yielded as `Err(u16)`.
 	pub fn code_points(&self) -> impl Iterator<Item = Result<char, u16>> + '_ {
 		char::decode_utf16(self.units()).map(|c| c.map_err(|e| e.unpaired_surrogate()))
 	}
 
-	/// Returns the code unit at index `pos` as a string, like JS
-	/// `s.charAt(pos)`. Returns an empty string if `pos` is out of range.
+	/// Returns the single UTF-16 code unit at code-unit index `pos` as a
+	/// [`JsStr`], matching JavaScript `s.charAt(pos)`.
 	///
-	/// `pos` is a UTF-16 code unit index converted like JS: `NaN` is `0` and
-	/// fractions are truncated. Finding the unit takes `O(pos)` time; use
-	/// [`split_units`](Self::split_units) to visit every unit.
+	/// Returns an empty string if `pos` is negative or `>= self.len_units()`.
+	/// `pos` is converted using JavaScript `ToIntegerOrInfinity`: `NaN` becomes
+	/// `0`, and fractional parts are truncated toward zero.
+	///
+	/// Locating the code unit takes `O(pos)` time. Use
+	/// [`split_units`](Self::split_units) instead when visiting every code unit.
 	pub fn char_at(&self, pos: f64) -> &Self {
 		match self.unit_offset_js(pos) {
 			Some(at) => {
@@ -313,28 +414,37 @@ impl JsStr {
 		}
 	}
 
-	/// Returns the code unit at index `pos`, like JS `s.charCodeAt(pos)`.
-	/// Returns `NaN` if `pos` is out of range.
+	/// Returns the UTF-16 code unit at code-unit index `pos` as an `f64`,
+	/// matching JavaScript `s.charCodeAt(pos)`.
 	///
-	/// `pos` is converted like [`char_at`](Self::char_at); finding the unit
-	/// takes `O(pos)` time. Use [`units`](Self::units) to visit every unit.
+	/// Returns `f64::NAN` if `pos` is negative or `>= self.len_units()`. `pos`
+	/// is converted using JavaScript `ToIntegerOrInfinity`, just like
+	/// [`char_at`](Self::char_at).
+	///
+	/// Locating the code unit takes `O(pos)` time. Use [`units`](Self::units)
+	/// instead when visiting every code unit.
 	pub fn char_code_at(&self, pos: f64) -> f64 {
 		let unit = self.unit_offset_js(pos).and_then(|at| self.unit_at(at));
 		unit.map_or(f64::NAN, |(unit, _)| f64::from(unit))
 	}
 
-	/// Returns the code point at code unit index `pos`, like JS
-	/// `s.codePointAt(pos)`. Returns `None` (JS `undefined`) if `pos` is out of
-	/// range.
+	/// Returns the Unicode code point starting at UTF-16 code-unit index `pos`,
+	/// matching JavaScript `s.codePointAt(pos)`.
 	///
-	/// A high surrogate followed by a low surrogate yields the combined
-	/// supplementary code point. Otherwise yields the code unit itself, so an
-	/// unpaired surrogate, or `pos` pointing at the low half of a pair, yields
-	/// the surrogate value.
+	/// Returns `None` (JavaScript `undefined`) if `pos` is negative or
+	/// `>= self.len_units()`.
 	///
-	/// `pos` is converted like [`char_at`](Self::char_at); finding the unit
-	/// takes `O(pos)` time. Use [`code_points`](Self::code_points) to visit
-	/// every code point.
+	/// - If `pos` points to a high surrogate (`0xD800..=0xDBFF`) immediately
+	///   followed by a low surrogate (`0xDC00..=0xDFFF`), returns the combined
+	///   supplementary code point (`0x10000..=0x10FFFF`).
+	/// - Otherwise, returns the single UTF-16 code unit at `pos` as `u32`. This
+	///   means an unpaired surrogate, or `pos` pointing directly at the low
+	///   surrogate of a pair, returns that surrogate value itself.
+	///
+	/// `pos` is converted using JavaScript `ToIntegerOrInfinity`, just like
+	/// [`char_at`](Self::char_at). Locating the code unit takes `O(pos)` time.
+	/// Use [`code_points`](Self::code_points) instead when visiting every code
+	/// point.
 	pub fn code_point_at(&self, pos: f64) -> Option<u32> {
 		let at = self.unit_offset_js(pos)?;
 		let (unit, len) = self.unit_at(at).expect("a code unit");
@@ -347,8 +457,11 @@ impl JsStr {
 		Some(u32::from(unit))
 	}
 
-	/// Returns the subslice for byte `range`, or `None` if out of bounds,
-	/// inverted, or not aligned to code unit boundaries.
+	/// Returns the subslice for CESU-8 byte `range`, or `None` if `range` is
+	/// invalid.
+	///
+	/// Returns `None` when `range.start > range.end`, `range.end > self.len()`,
+	/// or either bound does not lie on a UTF-16 code-unit boundary.
 	pub fn get(&self, range: Range<usize>) -> Option<&Self> {
 		(range.start <= range.end
 			&& range.end <= self.len()
@@ -357,16 +470,40 @@ impl JsStr {
 		.then(|| Self::from_bytes(&self.0[range]))
 	}
 
-	/// Returns `true` if byte offset `at` (`<= len`) starts a code unit or is
-	/// the end of the string.
+	/// Returns `true` if byte offset `at` starts a code unit or equals
+	/// `self.len()`.
+	///
+	/// # Preconditions
+	///
+	/// Callers must check `at <= self.len()` before relying on this helper,
+	/// because any `at >= self.len()` returns `true` (`self.0.get(at)` is
+	/// `None`). Public callers should use
+	/// [`is_unit_boundary`](Self::is_unit_boundary).
 	fn is_boundary(&self, at: usize) -> bool {
 		self.0.get(at).is_none_or(|&b| !is_continuation(b))
 	}
 
+	/// Returns `true` if byte offset `at` lies on a UTF-16 code-unit boundary.
+	///
+	/// Analogous to [`str::is_char_boundary`], except boundaries are between
+	/// CESU-8-encoded UTF-16 code units rather than Unicode scalar values:
+	/// - `0` and `self.len()` are always valid boundaries.
+	/// - An offset between the high and low surrogates of a supplementary
+	///   character is a valid boundary.
+	/// - Offsets inside a 2-byte or 3-byte code unit, and offsets `> self.len()`,
+	///   return `false`.
 	pub fn is_unit_boundary(&self, at: usize) -> bool {
 		at <= self.len() && self.is_boundary(at)
 	}
 
+	/// Finds the largest UTF-16 code-unit boundary less than or equal to byte
+	/// offset `at`.
+	///
+	/// Analogous to [`str::floor_char_boundary`]:
+	/// - If `at >= self.len()`, returns `self.len()`.
+	/// - If `at` is already a code-unit boundary, returns `at`.
+	/// - Otherwise, steps backward by 1 or 2 bytes to the start of the code unit
+	///   containing byte `at`.
 	pub fn floor_unit_boundary(&self, at: usize) -> usize {
 		if at >= self.len() {
 			return self.len();
@@ -378,16 +515,17 @@ impl JsStr {
 		at
 	}
 
-	/// Returns the subslice for byte `range`.
+	/// Validates CESU-8 byte `range` and returns the corresponding subslice.
 	///
-	/// Every slicing path that is reachable from safe code goes through this
-	/// check: `as_str` hands the bytes to `from_utf8_unchecked`, so a slice
-	/// that splits a code unit would be undefined behavior.
+	/// Every safe slicing and range-mutating entry point routes through this
+	/// check. Because [`as_str`](Self::as_str) passes the byte slice to
+	/// `from_utf8_unchecked`, allowing a slice to split a multi-byte code unit
+	/// would violate the CESU-8 invariant and cause undefined behavior.
 	///
 	/// # Panics
 	///
-	/// Panics if the range is inverted, out of bounds, or either bound does
-	/// not lie on a code unit boundary.
+	/// Panics via [`slice_error_fail`] if `range` is inverted, out of bounds, or
+	/// not aligned to UTF-16 code-unit boundaries.
 	#[track_caller]
 	fn check_range(&self, range: Range<usize>) -> &Self {
 		match self.get(range.clone()) {
@@ -396,7 +534,17 @@ impl JsStr {
 		}
 	}
 
-	/// Returns the byte index of the first occurrence of `pat`, if any.
+	/// Returns the CESU-8 byte offset of the first occurrence of `pat`, or
+	/// `None` if `pat` is not found.
+	///
+	/// Because CESU-8 is self-synchronizing (lead bytes and continuation bytes
+	/// use disjoint byte ranges), any returned offset is guaranteed to be a
+	/// valid UTF-16 code-unit boundary. An empty `pat` matches at byte `0`.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn find<P: AsRef<Self> + ?Sized>(&self, pat: &P) -> Option<usize> {
 		match pat.as_ref().as_bytes() {
 			&[b] => memchr::memchr(b, &self.0),
@@ -407,7 +555,16 @@ impl JsStr {
 		}
 	}
 
-	/// Returns the byte index of the last occurrence of `pat`, if any.
+	/// Returns the CESU-8 byte offset of the last occurrence of `pat`, or `None`
+	/// if `pat` is not found.
+	///
+	/// Any returned offset is guaranteed to be a valid UTF-16 code-unit
+	/// boundary. An empty `pat` matches at `self.len()`.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn rfind<P: AsRef<Self> + ?Sized>(&self, pat: &P) -> Option<usize> {
 		match pat.as_ref().as_bytes() {
 			&[b] => memchr::memrchr(b, &self.0),
@@ -419,42 +576,79 @@ impl JsStr {
 	}
 
 	/// Returns `true` if `pat` occurs anywhere in this string.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn contains<P: AsRef<Self> + ?Sized>(&self, pat: &P) -> bool {
 		self.find(pat).is_some()
 	}
 
 	/// Returns `true` if this string begins with `pat`.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn starts_with<P: AsRef<Self> + ?Sized>(&self, pat: &P) -> bool {
 		self.0.starts_with(&pat.as_ref().0)
 	}
 
 	/// Returns `true` if this string ends with `pat`.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn ends_with<P: AsRef<Self> + ?Sized>(&self, pat: &P) -> bool {
 		self.0.ends_with(&pat.as_ref().0)
 	}
 
-	/// Returns the remainder after removing prefix `pat`, or `None` if absent.
+	/// Returns the remaining subslice after removing prefix `pat`, or `None` if
+	/// this string does not start with `pat`.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn strip_prefix<P: AsRef<Self> + ?Sized>(&self, pat: &P) -> Option<&Self> {
 		self.0.strip_prefix(&pat.as_ref().0).map(Self::from_bytes)
 	}
 
-	/// Returns the remainder after removing suffix `pat`, or `None` if absent.
+	/// Returns the remaining subslice after removing suffix `pat`, or `None` if
+	/// this string does not end with `pat`.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn strip_suffix<P: AsRef<Self> + ?Sized>(&self, pat: &P) -> Option<&Self> {
 		self.0.strip_suffix(&pat.as_ref().0).map(Self::from_bytes)
 	}
 
-	/// Returns an iterator over substrings separated by the delimiter `pat`,
-	/// like JS `s.split(pat)`.
+	/// Returns an iterator over substrings separated by delimiter `pat`,
+	/// matching JavaScript `s.split(pat)`.
 	///
-	/// An empty `pat` splits into one-code-unit substrings, like
-	/// [`split_units`](Self::split_units): surrogate pairs are split in two,
-	/// and an empty string yields nothing.
+	/// - When `pat` is non-empty, splits on non-overlapping occurrences from
+	///   left to right. If `self` is empty, yields one empty slice `[""]`.
+	/// - When `pat` is empty, splits into one-code-unit substrings like
+	///   [`split_units`](Self::split_units): surrogate pairs are split into two
+	///   separate 1-unit slices, and an empty string yields no items.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn split<'a, P: AsRef<Self> + ?Sized>(&'a self, pat: &'a P) -> JsSplit<'a> {
 		JsSplit { rest: Some(self), pat: pat.as_ref() }
 	}
 
-	/// Returns an iterator over one-code-unit substrings, like JS
-	/// `s.split('')`.
+	/// Returns an iterator over one-UTF-16-code-unit substrings, matching
+	/// JavaScript `s.split('')`.
+	///
+	/// Each supplementary character yields two 1-unit slices (its high surrogate
+	/// followed by its low surrogate). An empty string yields no items.
 	pub fn split_units(&self) -> impl Iterator<Item = &Self> + '_ {
 		let mut starts = self.unit_starts().peekable();
 		std::iter::from_fn(move || {
@@ -464,7 +658,13 @@ impl JsStr {
 		})
 	}
 
-	/// Splits on the first occurrence of `pat`, returning the prefix and suffix.
+	/// Splits this string on the first occurrence of `pat`, returning
+	/// `Some((before, after))`, or `None` if `pat` is not found.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn split_once<P: AsRef<Self> + ?Sized>(
 		&self,
 		pat: &P,
@@ -473,7 +673,13 @@ impl JsStr {
 		self.find(pat).map(|at| (&self[..at], &self[at + len..]))
 	}
 
-	/// Splits on the last occurrence of `pat`, returning the prefix and suffix.
+	/// Splits this string on the last occurrence of `pat`, returning
+	/// `Some((before, after))`, or `None` if `pat` is not found.
+	///
+	/// # Panics
+	///
+	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn rsplit_once<P: AsRef<Self> + ?Sized>(
 		&self,
 		pat: &P,
@@ -483,13 +689,19 @@ impl JsStr {
 	}
 
 	/// Returns a subslice with leading and trailing JavaScript whitespace
-	/// removed.
+	/// removed, matching JavaScript `s.trim()`.
+	///
+	/// Unlike Rust's [`str::trim`], JavaScript whitespace includes vertical tab
+	/// (`U+000B`) and BOM (`U+FEFF`), and excludes NEXT LINE (`U+0085`).
 	#[inline]
 	pub fn trim(&self) -> &Self {
 		&self[self.trim_range()]
 	}
 
-	/// Returns a subslice with leading JavaScript whitespace removed.
+	/// Returns a subslice with leading JavaScript whitespace removed, matching
+	/// JavaScript `s.trimStart()`.
+	///
+	/// Uses the same whitespace definition as [`trim`](Self::trim).
 	#[inline]
 	pub fn trim_start(&self) -> &Self {
 		let bytes = &self.0;
@@ -511,7 +723,10 @@ impl JsStr {
 		&self[start..]
 	}
 
-	/// Returns a subslice with trailing JavaScript whitespace removed.
+	/// Returns a subslice with trailing JavaScript whitespace removed, matching
+	/// JavaScript `s.trimEnd()`.
+	///
+	/// Uses the same whitespace definition as [`trim`](Self::trim).
 	#[inline]
 	pub fn trim_end(&self) -> &Self {
 		let bytes = &self.0;
@@ -534,7 +749,8 @@ impl JsStr {
 		&self[..end]
 	}
 
-	/// Returns the byte range [`trim`](Self::trim) keeps.
+	/// Returns the CESU-8 byte range kept by [`trim`](Self::trim), so that
+	/// `&self[self.trim_range()] == self.trim()`.
 	#[inline]
 	pub fn trim_range(&self) -> Range<usize> {
 		let rest = self.trim_start();
@@ -542,10 +758,23 @@ impl JsStr {
 		start..start + rest.trim_end().len()
 	}
 
-	/// Replaces all non-overlapping occurrences of `from` with `to`, following
-	/// JavaScript `String.prototype.replaceAll` semantics.
+	/// Replaces all non-overlapping occurrences of `from` with `to`, matching
+	/// JavaScript `s.replaceAll(from, to)`.
 	///
-	/// Expands `$` replacement patterns (`$$`, `$&`, `` $` ``, `$'`) in `to`.
+	/// - If `from` is empty, inserts `to` at every UTF-16 code-unit boundary
+	///   (before the first unit, between every pair of units, and after the last
+	///   unit).
+	/// - Expands JavaScript `$` replacement patterns in `to`:
+	///   - `$$` inserts a literal `$`.
+	///   - `$&` inserts the matched substring.
+	///   - `` $` `` inserts the portion of `self` before the match.
+	///   - `$'` inserts the portion of `self` after the match.
+	///   - Any other `$` (including a trailing `$`) is kept literally.
+	///
+	/// # Panics
+	///
+	/// Panics if `from` or `to` is a `&str` or `&String` containing a
+	/// supplementary character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn replace_all<P: AsRef<Self> + ?Sized, Q: AsRef<Self> + ?Sized>(
 		&self,
 		from: &P,
@@ -557,7 +786,7 @@ impl JsStr {
 	}
 
 	/// Returns the lowercase equivalent of this string as a new [`JsString`],
-	/// preserving unpaired surrogates.
+	/// preserving unpaired surrogates unchanged.
 	pub fn to_lowercase(&self) -> JsString {
 		let mut out = JsString::with_capacity(self.len());
 		self.push_lowercase(&mut out);
@@ -565,26 +794,28 @@ impl JsStr {
 	}
 
 	/// Returns the uppercase equivalent of this string as a new [`JsString`],
-	/// preserving unpaired surrogates.
+	/// preserving unpaired surrogates unchanged.
 	pub fn to_uppercase(&self) -> JsString {
 		let mut out = JsString::with_capacity(self.len());
 		self.push_uppercase(&mut out);
 		out
 	}
 
-	/// Returns `true` if this string has no unpaired surrogates, so it is valid
-	/// UTF-16, like JS `s.isWellFormed()`.
+	/// Returns `true` if this string contains no unpaired surrogates, matching
+	/// JavaScript `s.isWellFormed()`.
 	///
-	/// Unlike [`as_str`](Self::as_str), surrogate pairs (supplementary
-	/// characters) are valid.
+	/// Unlike [`as_str`](Self::as_str), valid surrogate pairs (supplementary
+	/// characters) are allowed and return `true`.
 	pub fn is_valid_utf16(&self) -> bool {
 		self.lone_surrogate(0).is_none()
 	}
 
-	/// Replaces each unpaired surrogate with `U+FFFD`
-	/// ([`char::REPLACEMENT_CHARACTER`]), like JS `s.toWellFormed()`.
+	/// Replaces every unpaired surrogate with `U+FFFD`
+	/// ([`char::REPLACEMENT_CHARACTER`]), matching JavaScript `s.toWellFormed()`.
 	///
-	/// Borrows without allocating when the string is already valid UTF-16.
+	/// - If the string is already valid UTF-16, returns `Cow::Borrowed` without
+	///   allocating.
+	/// - Valid surrogate pairs are preserved as CESU-8 surrogate pairs.
 	pub fn to_valid_utf16(&self) -> Cow<'_, Self> {
 		if self.is_valid_utf16() {
 			return Cow::Borrowed(self);
@@ -594,7 +825,13 @@ impl JsStr {
 		Cow::Owned(out)
 	}
 
-	/// Appends `self` with all occurrences of `from` replaced by `to` onto `out`.
+	/// Appends `self` with all non-overlapping occurrences of `from` replaced by
+	/// `to` onto `out`.
+	///
+	/// Follows the same JavaScript `replaceAll` rules as
+	/// [`replace_all`](Self::replace_all). When `from` is non-empty and `to`
+	/// contains no `$`, writes directly in a single pass without building a
+	/// [`Replacer`] match table.
 	pub(crate) fn push_replace_all<P: AsRef<Self> + ?Sized, Q: AsRef<Self> + ?Sized>(
 		&self,
 		out: &mut JsString,
@@ -633,18 +870,20 @@ impl JsStr {
 		Replacer::new(self, from).push(out, to);
 	}
 
-	/// Appends the lowercase equivalent of this string onto `out`.
+	/// Appends the lowercase equivalent of `self` onto `out`, preserving
+	/// unpaired surrogates unchanged.
 	pub(crate) fn push_lowercase(&self, out: &mut JsString) {
 		self.push_case(out, str::to_lowercase, u8::to_ascii_lowercase);
 	}
 
-	/// Appends the uppercase equivalent of this string onto `out`.
+	/// Appends the uppercase equivalent of `self` onto `out`, preserving
+	/// unpaired surrogates unchanged.
 	pub(crate) fn push_uppercase(&self, out: &mut JsString) {
 		self.push_case(out, str::to_uppercase, u8::to_ascii_uppercase);
 	}
 
-	/// Appends this string onto `out` with each unpaired surrogate replaced by
-	/// `U+FFFD`.
+	/// Appends `self` onto `out` with every unpaired surrogate replaced by
+	/// `U+FFFD` ([`char::REPLACEMENT_CHARACTER`]).
 	pub(crate) fn push_valid_utf16(&self, out: &mut JsString) {
 		let mut last = 0;
 		while let Some(at) = self.lone_surrogate(last) {
@@ -655,8 +894,14 @@ impl JsStr {
 		out.push_str(&self[last..]);
 	}
 
-	/// Decodes the UTF-16 code unit starting at byte offset `at`, returning
-	/// `(unit, byte_len)`.
+	/// Decodes the UTF-16 code unit starting at CESU-8 byte offset `at`.
+	///
+	/// Returns `Some((unit, byte_len))`, where `byte_len` is `1`, `2`, or `3`,
+	/// or `None` if `at >= self.len()`.
+	///
+	/// # Preconditions
+	///
+	/// `at` must lie on a UTF-16 code-unit boundary (or be `>= self.len()`).
 	fn unit_at(&self, at: usize) -> Option<(u16, usize)> {
 		let bytes = &self.0;
 		let lead = *bytes.get(at)?;
@@ -675,15 +920,25 @@ impl JsStr {
 		})
 	}
 
-	/// Returns an iterator over the byte offsets where each code unit starts.
+	/// Returns an iterator over the CESU-8 byte offsets where each UTF-16 code
+	/// unit begins.
 	fn unit_starts(&self) -> impl Iterator<Item = usize> + '_ {
 		(0..self.0.len()).filter(|&at| !is_continuation(self.0[at]))
 	}
 
-	/// Byte offset where the code unit at index `index` starts; `None` if out
-	/// of range.
+	/// Converts a UTF-16 code-unit `index` to its starting CESU-8 byte offset.
 	///
-	/// `O(index)`: CESU-8 units are 1–3 bytes, so unit starts must be counted.
+	/// Returns `None` if `index >= self.len_units()`.
+	///
+	/// # Implementation
+	///
+	/// Runs in `O(index)` time because CESU-8 code units are 1–3 bytes wide:
+	/// 1. **ASCII prefix fast path**: If `bytes[..=index]` is all ASCII, each
+	///    code unit is 1 byte, so the byte offset equals `index`.
+	/// 2. **SWAR skip**: Processes 8-byte words via [`continuations`], skipping
+	///    whole words whose code-unit starts all precede `index`.
+	/// 3. **Tail scan**: Scans the remaining bytes one by one to find the exact
+	///    starting byte offset.
 	fn unit_offset(&self, index: usize) -> Option<usize> {
 		let bytes = &self.0;
 		// ASCII prefix: unit index = byte offset
@@ -714,15 +969,35 @@ impl JsStr {
 		None
 	}
 
-	/// Byte offset of the code unit at JS index `pos` (`ToIntegerOrInfinity`);
-	/// `None` if out of range.
+	/// Converts a JavaScript floating-point code-unit index `pos` to its
+	/// starting CESU-8 byte offset.
+	///
+	/// Applies JavaScript `ToIntegerOrInfinity` (`NaN` becomes `0.0`,
+	/// fractions are truncated toward zero) and returns `None` if the result is
+	/// negative or `>= self.len_units()`.
 	fn unit_offset_js(&self, pos: f64) -> Option<usize> {
 		let pos = super::to_int_or_inf(pos);
 		// `as` saturates `+inf` and huge values to `usize::MAX`: out of range
 		if pos < 0.0 { None } else { self.unit_offset(pos as usize) }
 	}
 
-	/// Byte offset of the first unpaired surrogate at or after byte `from`.
+	/// Returns the CESU-8 byte offset of the first unpaired surrogate at or
+	/// after byte offset `from`, or `None` if none exists.
+	///
+	/// # Preconditions
+	///
+	/// `from` must lie on a UTF-16 code-unit boundary (`<= self.len()`).
+	///
+	/// # Implementation
+	///
+	/// Uses `memchr(0xED)` to jump directly to 3-byte code units in
+	/// `U+D000..=U+DFFF`, then inspects the second byte:
+	/// - `0xA0..=0xAF`: high surrogate (`0xD800..=0xDBFF`). Skips 6 bytes if
+	///   immediately followed by a low surrogate (`0xED` + `0xB0..=0xBF`);
+	///   otherwise returns its offset.
+	/// - `0xB0..=0xBF`: low surrogate (`0xDC00..=0xDFFF`) not preceded by a
+	///   high surrogate; returns its offset immediately.
+	/// - `0x80..=0x9F`: non-surrogate (`U+D000..=U+D7FF`); skips 3 bytes.
 	fn lone_surrogate(&self, from: usize) -> Option<usize> {
 		let bytes = &self.0;
 		let mut at = from;
@@ -748,8 +1023,14 @@ impl JsStr {
 		None
 	}
 
-	/// Decodes the UTF-16 code unit ending at byte offset `end`, returning
-	/// `(unit, byte_len)`.
+	/// Decodes the UTF-16 code unit ending immediately before CESU-8 byte offset
+	/// `end`.
+	///
+	/// Returns `Some((unit, byte_len))`, or `None` if `end == 0`.
+	///
+	/// # Preconditions
+	///
+	/// `end` must lie on a UTF-16 code-unit boundary (`<= self.len()`).
 	fn unit_before(&self, end: usize) -> Option<(u16, usize)> {
 		// CESU-8 units are at most 3 bytes
 		let start =
@@ -757,7 +1038,17 @@ impl JsStr {
 		self.unit_at(start)
 	}
 
-	/// Push case-mapped text; keep lone surrogates
+	/// Appends a case-mapped copy of `self` onto `out`, preserving unpaired
+	/// surrogates unchanged.
+	///
+	/// Uses three paths:
+	/// 1. **Pure ASCII**: applies `ascii` byte-by-byte with no UTF-8 decoding.
+	/// 2. **No surrogates**: borrows `self` via [`as_str`](Self::as_str), applies
+	///    `map`, and re-encodes the result to CESU-8.
+	/// 3. **Contains surrogates**: groups valid Unicode scalar values into
+	///    contiguous `String` runs between unpaired surrogates so context-sensitive
+	///    Unicode mappings (such as Greek final sigma `Σ` -> `ς`) remain accurate,
+	///    while copying each unpaired surrogate unchanged.
 	fn push_case(
 		&self,
 		out: &mut JsString,
@@ -788,17 +1079,27 @@ impl JsStr {
 	}
 }
 
+/// Returns `true` if `b` is a CESU-8 / UTF-8 continuation byte (`0x80..=0xBF`,
+/// binary `10xxxxxx`).
 #[inline(always)]
 fn is_continuation(b: u8) -> bool {
 	b & 0xC0 == 0x80
 }
 
+/// Counts the number of CESU-8 continuation bytes (`10xxxxxx`) in an 8-byte
+/// word `w` using SWAR bit operations.
+///
+/// For each byte, `w` holds bit 7 and `!(w << 1)` holds the inverted bit 6 in
+/// bit position 7. Masking with `0x8080_8080_8080_8080` leaves bit 7 set if and
+/// only if the byte's top two bits are `10`.
 #[inline(always)]
 fn continuations(w: u64) -> u32 {
 	(w & !(w << 1) & 0x8080_8080_8080_8080).count_ones()
 }
 
-/// Panics with the reason [`JsStr::check_range`] rejected `range`.
+/// Cold panic path reporting why [`JsStr::check_range`] rejected `range`.
+///
+/// Kept out of line so the hot slicing path stays compact.
 #[cold]
 #[inline(never)]
 #[track_caller]
@@ -816,28 +1117,37 @@ fn slice_error_fail(s: &JsStr, range: Range<usize>) -> ! {
 
 /// An owned, growable JavaScript (UTF-16) string encoded in CESU-8.
 ///
-/// Dereferences to [`JsStr`]; see its documentation for encoding and indexing
-/// details.
+/// Dereferences to [`JsStr`]. See [`JsStr`] for details on CESU-8 encoding,
+/// byte offsets vs. UTF-16 code-unit indices, and code-unit boundaries.
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JsString(Vec<u8>);
 
+/// Dereferences an owned [`JsString`] to a borrowed [`JsStr`].
 impl Deref for JsString {
 	type Target = JsStr;
 
-	/// View as `JsStr`
+	/// Borrows the contents of `self` as a [`JsStr`].
 	fn deref(&self) -> &JsStr {
 		JsStr::from_bytes(&self.0)
 	}
 }
 
+/// Converts a UTF-8 `&str` into an owned [`JsString`], re-encoding any
+/// supplementary characters as CESU-8 surrogate pairs.
 impl From<&str> for JsString {
-	/// UTF-8 `&str` -> CESU-8 string
+	/// Allocates a [`JsString`] from UTF-8 text `s`.
 	fn from(s: &str) -> Self {
 		JsStr::from_utf8(s).into_owned()
 	}
 }
 
+/// Converts an owned UTF-8 [`String`] into a [`JsString`].
+///
+/// Reuses the existing buffer without reallocating when `s` contains only BMP
+/// characters (all bytes `< 0xF0`). Otherwise allocates a new buffer and
+/// re-encodes supplementary characters as CESU-8 surrogate pairs.
 impl From<String> for JsString {
+	/// Converts `s` into a [`JsString`], reusing its allocation when BMP-only.
 	fn from(s: String) -> Self {
 		if s.as_bytes().iter().fold(0, |max, &b| max.max(b)) < 0xF0 {
 			Self(s.into_bytes())
@@ -847,25 +1157,39 @@ impl From<String> for JsString {
 	}
 }
 
+/// Converts a borrowed [`JsStr`] into an owned [`JsString`] by cloning its
+/// bytes.
 impl From<&JsStr> for JsString {
+	/// Clones `s` into a new [`JsString`].
 	fn from(s: &JsStr) -> Self {
 		s.to_owned()
 	}
 }
 
+/// Converts a [`Cow<'_, JsStr>`] into an owned [`JsString`], avoiding a copy
+/// when already owned.
 impl From<Cow<'_, JsStr>> for JsString {
+	/// Unwraps an owned [`JsString`] or clones a borrowed [`JsStr`].
 	fn from(s: Cow<'_, JsStr>) -> Self {
 		s.into_owned()
 	}
 }
 
+/// Compares raw CESU-8 bytes directly against UTF-8 bytes.
+///
+/// See [`impl PartialEq<str> for JsStr`](JsStr#impl-PartialEq<str>-for-JsStr):
+/// strings with supplementary characters never compare equal to a UTF-8 `str`.
 impl PartialEq<str> for JsString {
+	/// Returns `true` if `self` and `other` have identical raw bytes.
 	fn eq(&self, other: &str) -> bool {
 		**self == *other
 	}
 }
 
+/// Collects an iterator of UTF-16 code units (`u16`), preserving unpaired
+/// surrogates, into a [`JsString`].
 impl FromIterator<u16> for JsString {
+	/// Encodes each `u16` code unit from `iter` into a new [`JsString`].
 	fn from_iter<I: IntoIterator<Item = u16>>(iter: I) -> Self {
 		let mut s = Self::new();
 		s.extend(iter);
@@ -873,7 +1197,10 @@ impl FromIterator<u16> for JsString {
 	}
 }
 
+/// Collects an iterator of Unicode scalar values (`char`) into a [`JsString`],
+/// encoding supplementary characters as CESU-8 surrogate pairs.
 impl FromIterator<char> for JsString {
+	/// Encodes each `char` from `iter` into a new [`JsString`].
 	fn from_iter<I: IntoIterator<Item = char>>(iter: I) -> Self {
 		let mut s = Self::new();
 		s.extend(iter);
@@ -881,7 +1208,9 @@ impl FromIterator<char> for JsString {
 	}
 }
 
+/// Concatenates an iterator of borrowed [`JsStr`] slices into a [`JsString`].
 impl<'a> FromIterator<&'a JsStr> for JsString {
+	/// Concatenates all slices from `iter` into a new [`JsString`].
 	fn from_iter<I: IntoIterator<Item = &'a JsStr>>(iter: I) -> Self {
 		let mut s = Self::new();
 		s.extend(iter);
@@ -889,7 +1218,10 @@ impl<'a> FromIterator<&'a JsStr> for JsString {
 	}
 }
 
+/// Appends UTF-16 code units (`u16`) to a [`JsString`], preserving unpaired
+/// surrogates.
 impl Extend<u16> for JsString {
+	/// Appends every code unit from `iter` using [`JsString::push_unit`].
 	fn extend<I: IntoIterator<Item = u16>>(&mut self, iter: I) {
 		let iter = iter.into_iter();
 		self.reserve(iter.size_hint().0);
@@ -897,7 +1229,10 @@ impl Extend<u16> for JsString {
 	}
 }
 
+/// Appends Unicode scalar values (`char`) to a [`JsString`], encoding
+/// supplementary characters as CESU-8 surrogate pairs.
 impl Extend<char> for JsString {
+	/// Appends every character from `iter` using [`JsString::push_char`].
 	fn extend<I: IntoIterator<Item = char>>(&mut self, iter: I) {
 		let iter = iter.into_iter();
 		self.reserve(iter.size_hint().0);
@@ -905,64 +1240,84 @@ impl Extend<char> for JsString {
 	}
 }
 
+/// Appends borrowed [`JsStr`] slices to a [`JsString`].
 impl<'a> Extend<&'a JsStr> for JsString {
+	/// Appends every slice from `iter` using [`JsString::push_str`].
 	fn extend<I: IntoIterator<Item = &'a JsStr>>(&mut self, iter: I) {
 		iter.into_iter().for_each(|s| self.push_str(s));
 	}
 }
 
+/// Allows formatting into a [`JsString`] with [`write!`] and [`writeln!`].
+///
+/// Supplementary characters in formatted UTF-8 text are automatically
+/// re-encoded as CESU-8 surrogate pairs.
 impl std::fmt::Write for JsString {
+	/// Appends UTF-8 slice `s` using [`JsString::push_utf8`].
 	fn write_str(&mut self, s: &str) -> std::fmt::Result {
 		self.push_utf8(s);
 		Ok(())
 	}
 
+	/// Appends Unicode scalar value `c` using [`JsString::push_char`].
 	fn write_char(&mut self, c: char) -> std::fmt::Result {
 		self.push_char(c);
 		Ok(())
 	}
 }
 
+/// Formats a [`JsString`] using the same lossy UTF-8 display format as
+/// [`JsStr`].
 impl std::fmt::Display for JsString {
-	/// Same as `JsStr` display
+	/// Delegates to [`JsStr`]'s [`Display`](std::fmt::Display) implementation.
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		std::fmt::Display::fmt(&**self, f)
 	}
 }
 
+/// Formats a [`JsString`] using the same quoted debug format as [`JsStr`].
 impl std::fmt::Debug for JsString {
-	/// Same as `JsStr` debug
+	/// Delegates to [`JsStr`]'s [`Debug`](std::fmt::Debug) implementation.
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		std::fmt::Debug::fmt(&**self, f)
 	}
 }
 
 impl JsString {
-	/// Creates a new empty [`JsString`].
+	/// Creates a new empty [`JsString`] without allocating.
 	pub const fn new() -> Self {
 		Self(Vec::new())
 	}
 
-	/// Creates a new empty [`JsString`] with at least the given byte capacity.
+	/// Creates a new empty [`JsString`] with space for at least `capacity`
+	/// CESU-8 bytes.
 	pub fn with_capacity(capacity: usize) -> Self {
 		Self(Vec::with_capacity(capacity))
 	}
 
 	/// Appends a [`JsStr`] slice onto the end of this string.
+	///
+	/// # Panics
+	///
+	/// Panics if `s` is a `&str` or `&String` containing a supplementary
+	/// character (`U+10000` or above), via [`AsRef<JsStr>`]. Use
+	/// [`push_utf8`](Self::push_utf8) for arbitrary UTF-8 strings.
 	pub fn push_str<S: AsRef<JsStr> + ?Sized>(&mut self, s: &S) {
 		self.0.extend_from_slice(&s.as_ref().0);
 	}
 
-	/// Appends a Unicode scalar value, encoding supplementary characters as a
-	/// CESU-8 surrogate pair.
+	/// Appends a Unicode scalar value `c`, encoding supplementary characters
+	/// (`U+10000` and above) as a 6-byte CESU-8 surrogate pair.
 	pub fn push_char(&mut self, c: char) {
 		for unit in c.encode_utf16(&mut [0; 2]) {
 			self.push_unit(*unit);
 		}
 	}
 
-	/// Appends a UTF-8 `&str`, re-encoding supplementary characters as CESU-8
-	/// surrogate pairs.
+	/// Appends a UTF-8 `&str`, re-encoding any 4-byte supplementary characters
+	/// as 6-byte CESU-8 surrogate pairs.
+	///
+	/// Contiguous BMP runs (bytes `< 0xF0`) are copied directly in chunks.
 	pub fn push_utf8(&mut self, s: &str) {
 		let mut rest = s;
 		while let Some(at) = rest.bytes().position(|b| b >= 0xF0) {
@@ -973,15 +1328,20 @@ impl JsString {
 		self.0.extend_from_slice(rest.as_bytes());
 	}
 
-	/// Appends `bytes` decoded as UTF-8, replacing invalid sequences with
-	/// `U+FFFD`, like Node `buf.toString()`.
+	/// Decodes `bytes` as UTF-8, replaces invalid byte sequences with `U+FFFD`
+	/// ([`char::REPLACEMENT_CHARACTER`]), and appends the result as CESU-8.
+	///
+	/// Matches Node.js `buf.toString('utf8')`.
 	pub fn push_utf8_lossy(&mut self, bytes: &[u8]) {
 		self.reserve(bytes.len());
 		self.push_utf8(&String::from_utf8_lossy(bytes));
 	}
 
-	/// Appends a single UTF-16 code unit (including unpaired surrogates) as 1–3
-	/// CESU-8 bytes.
+	/// Appends a single UTF-16 code unit (`u16`), including unpaired surrogates,
+	/// as 1–3 CESU-8 bytes:
+	/// - `0x0000..=0x007F` -> 1 byte
+	/// - `0x0080..=0x07FF` -> 2 bytes
+	/// - `0x0800..=0xFFFF` -> 3 bytes
 	pub fn push_unit(&mut self, unit: u16) {
 		match unit {
 			..0x80 => self.0.push(unit as u8),
@@ -996,19 +1356,19 @@ impl JsString {
 		}
 	}
 
-	/// Truncates this string to empty while retaining allocated capacity.
+	/// Clears the string to length 0 while keeping its allocated capacity.
 	pub fn clear(&mut self) {
 		self.0.clear();
 	}
 
-	/// Shortens this string to `len` bytes.
+	/// Shortens this string to `len` CESU-8 bytes.
 	///
-	/// Has no effect if `len` is greater than or equal to the current length,
-	/// like [`String::truncate`].
+	/// Does nothing if `len >= self.len()`, matching [`String::truncate`].
 	///
 	/// # Panics
 	///
-	/// Panics if `len` does not lie on a code unit boundary.
+	/// Panics if `len < self.len()` and `len` does not lie on a UTF-16 code-unit
+	/// boundary.
 	#[track_caller]
 	pub fn truncate(&mut self, len: usize) {
 		if len < self.len() {
@@ -1017,12 +1377,14 @@ impl JsString {
 		}
 	}
 
-	/// Replaces the specified byte `range` with `s`.
+	/// Replaces the CESU-8 byte `range` with the contents of `s`.
 	///
 	/// # Panics
 	///
-	/// Panics if the range is inverted, out of bounds, or either bound does not
-	/// lie on a code unit boundary.
+	/// Panics if `range` is inverted, out of bounds, or either bound does not
+	/// lie on a UTF-16 code-unit boundary. Also panics if `s` is a `&str` or
+	/// `&String` containing a supplementary character (`U+10000` or above), via
+	/// [`AsRef<JsStr>`].
 	#[track_caller]
 	pub fn replace_range<S: AsRef<JsStr> + ?Sized>(
 		&mut self,
@@ -1033,22 +1395,26 @@ impl JsString {
 		self.0.splice(range, s.as_ref().0.iter().copied());
 	}
 
-	/// Splits the string at byte index `at`, returning `[at..]` and keeping
-	/// `[..at]`.
+	/// Splits this string at CESU-8 byte offset `at`, keeping `[..at]` in `self`
+	/// and returning `[at..]` as a new [`JsString`].
 	///
 	/// # Panics
 	///
-	/// Panics if `at` is out of bounds or does not lie on a code unit boundary.
+	/// Panics if `at > self.len()` or `at` does not lie on a UTF-16 code-unit
+	/// boundary.
 	#[track_caller]
 	pub fn split_off(&mut self, at: usize) -> Self {
 		self.check_range(at..at);
 		Self(self.0.split_off(at))
 	}
 
-	/// Consumes this string and converts it to a UTF-8 [`String`].
+	/// Consumes this string and converts it into a UTF-8 [`String`].
 	///
-	/// Reuses the buffer without reallocating when valid UTF-8; otherwise
-	/// decodes surrogate pairs and replaces unpaired surrogates with `U+FFFD`.
+	/// - If the string contains no surrogates (already valid UTF-8), reuses the
+	///   underlying buffer with zero reallocation.
+	/// - Otherwise, allocates a new [`String`], combines valid surrogate pairs
+	///   into supplementary characters, and replaces each unpaired surrogate
+	///   with `U+FFFD` ([`char::REPLACEMENT_CHARACTER`]).
 	pub fn into_string_lossy(self) -> String {
 		if self.as_str().is_some() {
 			// SAFETY: verified valid UTF-8 by as_str.
@@ -1057,19 +1423,23 @@ impl JsString {
 		self.to_string_lossy().into_owned()
 	}
 
-	/// Reserves capacity for at least `additional` more bytes.
+	/// Reserves capacity for at least `additional` more CESU-8 bytes.
 	pub fn reserve(&mut self, additional: usize) {
 		self.0.reserve(additional);
 	}
 
-	/// Returns this string's capacity in bytes.
+	/// Returns this string's allocated capacity in CESU-8 bytes.
 	pub fn capacity(&self) -> usize {
 		self.0.capacity()
 	}
 
 	/// Returns a mutable reference to the underlying CESU-8 byte buffer.
 	///
-	/// Callers must preserve the CESU-8 encoding invariant.
+	/// # Invariants
+	///
+	/// Callers must leave the buffer containing valid CESU-8 bytes. Breaking
+	/// this invariant can cause undefined behavior in [`JsStr::as_str`] and
+	/// [`JsString::into_string_lossy`].
 	pub(crate) fn as_mut_vec(&mut self) -> &mut Vec<u8> {
 		&mut self.0
 	}
@@ -1077,18 +1447,30 @@ impl JsString {
 
 /// Iterator over substrings separated by a delimiter, created by
 /// [`JsStr::split`].
+///
+/// Implements [`Clone`], [`Debug`](std::fmt::Debug), and
+/// [`FusedIterator`](std::iter::FusedIterator).
 #[derive(Clone, Debug)]
 pub struct JsSplit<'a> {
+	/// Remaining unsplit portion of the input, or `None` once exhausted.
 	rest: Option<&'a JsStr>,
+	/// Delimiter slice to split on.
 	pat: &'a JsStr,
 }
 
+/// Guarantees that [`JsSplit::next`] continues returning `None` after the
+/// iterator is exhausted.
 impl std::iter::FusedIterator for JsSplit<'_> {}
 
+/// Yields substrings separated by the delimiter, matching JavaScript
+/// `s.split(pat)`.
 impl<'a> Iterator for JsSplit<'a> {
 	type Item = &'a JsStr;
 
-	/// Next part; last part = rest
+	/// Returns the next substring before the delimiter, or the final remainder.
+	///
+	/// When the delimiter is empty, steps forward by one UTF-16 code unit at a
+	/// time and stops when the remaining slice is empty.
 	fn next(&mut self) -> Option<&'a JsStr> {
 		let rest = self.rest?;
 		if self.pat.is_empty() {
@@ -1112,16 +1494,27 @@ impl<'a> Iterator for JsSplit<'a> {
 
 /// Pre-indexed pattern matches in a [`JsStr`] for repeated `replaceAll`
 /// substitution.
+///
+/// Scans `s` once in [`Replacer::new`] to record every non-overlapping match
+/// offset, then reuses those offsets across multiple [`Replacer::push`] calls
+/// with different replacement strings.
 pub(crate) struct Replacer<'a> {
+	/// Source string being searched.
 	s: &'a JsStr,
+	/// Byte length of the searched pattern `from`.
 	len: usize,
+	/// Starting CESU-8 byte offsets of all non-overlapping matches.
 	hits: Vec<usize>,
 }
 
 impl<'a> Replacer<'a> {
-	/// Locates all non-overlapping occurrences of `from` in `s`.
+	/// Finds all non-overlapping occurrences of `from` in `s`.
 	///
-	/// An empty `from` matches at every UTF-16 code unit boundary.
+	/// - If `from` is empty, records every UTF-16 code-unit boundary in `s`
+	///   (including `s.len()`), matching JavaScript `replaceAll("", ...)`.
+	/// - For short inputs (`<= 256` bytes), uses `memchr` on the first byte of
+	///   `from` to avoid `memmem` setup overhead; longer inputs use
+	///   `memmem::find_iter`.
 	pub fn new(s: &'a JsStr, from: &JsStr) -> Self {
 		let hits = if from.is_empty() {
 			s.unit_starts().chain([s.len()]).collect()
@@ -1145,12 +1538,19 @@ impl<'a> Replacer<'a> {
 		Self { s, len: from.len(), hits }
 	}
 
-	/// Returns `true` if the pattern has no matches.
+	/// Returns `true` if no occurrences of the pattern were found.
 	pub fn is_empty(&self) -> bool {
 		self.hits.is_empty()
 	}
 
-	/// Appends `s` with every matched occurrence replaced by `to` onto `out`.
+	/// Appends `s` onto `out` with every pre-indexed match replaced by `to`.
+	///
+	/// Expands JavaScript `$` replacement patterns in `to`:
+	/// - `$$` -> literal `$`
+	/// - `$&` -> matched substring (`&s[at..at + len]`)
+	/// - `` $` `` -> prefix before the match (`&s[..at]`)
+	/// - `$'` -> suffix after the match (`&s[at + len..]`)
+	/// - Any other `$` (including trailing `$`) -> literal `$`
 	pub fn push(&self, out: &mut JsString, to: &JsStr) {
 		let s = self.s;
 		let dollars = to.contains("$");
@@ -1188,48 +1588,72 @@ impl<'a> Replacer<'a> {
 mod tests {
 	use super::*;
 
+	/// Number of randomized iterations per differential test (reduced under Miri).
 	const ITERATIONS: usize = if cfg!(miri) { 50 } else { 5_000 };
+
+	/// Step size when sweeping all 16-bit code units (coarser under Miri).
 	const UNIT_STEP: usize = if cfg!(miri) { 257 } else { 1 };
+
+	/// Mixed-width UTF-16 alphabet (1-, 2-, and 3-byte CESU-8 units plus a
+	/// surrogate pair) used in search, split, and replace tests.
 	const SEARCH: &[u16] = &[0x61, 0x62, 0xE9, 0x20AC, 0xD83D, 0xDE00];
+
+	/// Boundary UTF-16 code units covering 1/2/3-byte CESU-8 transitions,
+	/// `U+D000..=U+D7FF` (`0xED` non-surrogates), and high/low surrogate edges.
 	const EDGES: &[u16] = &[
 		0x0000, 0x007F, 0x0080, 0x07FF, 0x0800, 0xD000, 0xD7FF, 0xD800, 0xDBFF, 0xDC00,
 		0xDFFF, 0xE000, 0xFFFF,
 	];
+
+	/// Complete set of ECMAScript `WhiteSpace` and `LineTerminator` code units.
 	const JS_WHITESPACE: &[u16] = &[
 		0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x00A0, 0x1680, 0x2000, 0x2001,
 		0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028,
 		0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF,
 	];
 
+	/// Encodes a Rust `&str` into a UTF-16 code-unit vector.
 	fn utf16(s: &str) -> Vec<u16> {
 		s.encode_utf16().collect()
 	}
 
+	/// Collects all UTF-16 code units from a [`JsStr`].
 	fn units(s: &JsStr) -> Vec<u16> {
 		s.units().collect()
 	}
 
+	/// Iterates over UTF-16 code units across `0..=0xFFFF` (stepped by
+	/// [`UNIT_STEP`]) plus all boundary values in [`EDGES`].
 	fn all_units() -> impl Iterator<Item = u16> {
 		(0..=u16::MAX).step_by(UNIT_STEP).chain(EDGES.iter().copied())
 	}
 
+	/// Converts a CESU-8 byte offset `at` in `s` into its UTF-16 code-unit
+	/// index, panicking if `at` is not a code-unit boundary.
 	fn unit_index(s: &JsStr, at: usize) -> usize {
 		s.get(0..at).expect("a code unit boundary").len_units()
 	}
 
+	/// Collects up to 64 pieces from a [`JsStr`] iterator as UTF-16 unit
+	/// vectors.
 	fn parts<'a>(split: impl Iterator<Item = &'a JsStr>) -> Vec<Vec<u16>> {
 		split.take(64).map(units).collect()
 	}
 
+	/// Builds a [`JsString`] directly from raw UTF-16 code units.
 	fn js_string(units: &[u16]) -> JsString {
 		units.iter().copied().collect()
 	}
 
+	/// Reference implementation of JavaScript index conversion
+	/// (`ToIntegerOrInfinity` + bounds check against `0..len`).
 	fn js_index(pos: f64, len: usize) -> Option<usize> {
 		let pos = if pos.is_nan() { 0.0 } else { pos.trunc() };
 		(0.0..len as f64).contains(&pos).then_some(pos as usize)
 	}
 
+	/// Reference implementation of JavaScript `String.prototype.codePointAt` on
+	/// a UTF-16 slice.
 	fn code_point_at_ref(u: &[u16], pos: f64) -> Option<u32> {
 		let i = js_index(pos, u.len())?;
 		let (high, low) = (u[i], u.get(i + 1).copied());
@@ -1241,6 +1665,8 @@ mod tests {
 		}
 	}
 
+	/// Reference implementation of JavaScript `String.prototype.toWellFormed` on
+	/// a UTF-16 slice.
 	fn valid_utf16_ref(u: &[u16]) -> Vec<u16> {
 		char::decode_utf16(u.iter().copied())
 			.map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
@@ -1248,10 +1674,14 @@ mod tests {
 			.collect()
 	}
 
+	/// Reference implementation finding all (possibly overlapping) UTF-16 code-
+	/// unit indices where `pat` occurs in `hay`.
 	fn matches_ref(hay: &[u16], pat: &[u16]) -> Vec<usize> {
 		(0..=hay.len()).filter(|&i| hay[i..].starts_with(pat)).collect()
 	}
 
+	/// Reference implementation of JavaScript `String.prototype.split` on UTF-16
+	/// slices.
 	fn split_ref(hay: &[u16], pat: &[u16]) -> Vec<Vec<u16>> {
 		if pat.is_empty() {
 			return hay.iter().map(|&unit| vec![unit]).collect();
@@ -1270,6 +1700,8 @@ mod tests {
 		parts
 	}
 
+	/// Reference implementation of JavaScript `GetSubstitution` (`$$`, `$&`,
+	/// `` $` ``, `$'`) on UTF-16 slices.
 	fn substitute_ref(hay: &[u16], at: usize, len: usize, to: &[u16]) -> Vec<u16> {
 		let mut out = Vec::new();
 		let mut i = 0;
@@ -1290,6 +1722,8 @@ mod tests {
 		out
 	}
 
+	/// Reference implementation of JavaScript `String.prototype.replaceAll` on
+	/// UTF-16 slices.
 	fn replace_all_ref(hay: &[u16], from: &[u16], to: &[u16]) -> Vec<u16> {
 		let mut out = Vec::new();
 		let (mut last, mut i) = (0, 0);
@@ -1308,13 +1742,18 @@ mod tests {
 		out
 	}
 
+	/// Deterministic `xorshift64` pseudo-random generator for reproducible
+	/// differential tests.
 	struct Rng(u64);
 
 	impl Rng {
+		/// Creates a generator initialized with a fixed non-zero seed.
 		fn new() -> Self {
 			Self(0x9E37_79B9_7F4A_7C15)
 		}
 
+		/// Generates a random UTF-16 sequence of length `0..=max_len`, mixing
+		/// mostly-ASCII strings with [`EDGES`] boundary units.
 		fn text(&mut self, max_len: usize) -> Vec<u16> {
 			let ascii = self.below(2) == 0;
 			let len = self.below(max_len + 1);
@@ -1329,6 +1768,7 @@ mod tests {
 				.collect()
 		}
 
+		/// Advances the `xorshift64` state and returns the next 64-bit value.
 		fn next(&mut self) -> u64 {
 			self.0 ^= self.0 << 13;
 			self.0 ^= self.0 >> 7;
@@ -1336,15 +1776,19 @@ mod tests {
 			self.0
 		}
 
+		/// Generates a random UTF-16 sequence of length `0..=max_len` drawn from
+		/// `alphabet`.
 		fn pick(&mut self, alphabet: &[u16], max_len: usize) -> Vec<u16> {
 			let len = self.below(max_len + 1);
 			(0..len).map(|_| alphabet[self.below(alphabet.len())]).collect()
 		}
 
+		/// Returns a pseudo-random integer in `0..n`.
 		fn below(&mut self, n: usize) -> usize {
 			(self.next() >> 8) as usize % n
 		}
 
+		/// Picks a random contiguous subslice of `hay` with length `0..=max_len`.
 		fn slice_of(&mut self, hay: &[u16], max_len: usize) -> Vec<u16> {
 			let start = self.below(hay.len() + 1);
 			let len = self.below((hay.len() - start).min(max_len) + 1);
@@ -1352,6 +1796,10 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`JsStr::is_unit_boundary`], [`JsStr::floor_unit_boundary`], and
+	/// [`JsStr::unit_before`]
+	/// across 1-byte, 3-byte BMP, and 6-byte surrogate-pair characters,
+	/// including out-of-bounds offsets and empty strings.
 	#[test]
 	fn unit_boundaries() {
 		// `a` | `€` = E2 82 AC | `😀` = ED A0 BD ED B8 80 (10 bytes)
@@ -1376,6 +1824,8 @@ mod tests {
 		assert_eq!(empty.floor_unit_boundary(5), 0);
 	}
 
+	/// Verifies [`JsStr::strip_suffix`] for matching, non-matching, empty,
+	/// full-string, and single-low-surrogate suffixes.
 	#[test]
 	fn strip_suffix() {
 		let s = JsString::from("key.json");
@@ -1390,6 +1840,10 @@ mod tests {
 		);
 	}
 
+	/// Verifies [`From`], [`FromIterator`], [`Extend`], [`AsRef`],
+	/// [`PartialEq<str>`], [`std::fmt::Write`], and [`JsString::reserve`] /
+	/// [`JsString::capacity`], including zero-copy reuse in `From<String>` for
+	/// BMP-only strings.
 	#[test]
 	fn conversions() {
 		use std::fmt::Write;
@@ -1436,6 +1890,8 @@ mod tests {
 		assert!(s.capacity() >= 100);
 	}
 
+	/// Verifies [`Debug`](std::fmt::Debug), [`Clone`], and
+	/// [`FusedIterator`](std::iter::FusedIterator) behavior on [`JsSplit`].
 	#[test]
 	fn js_split_traits() {
 		let s = JsString::from("a,b");
@@ -1448,6 +1904,10 @@ mod tests {
 		assert_eq!(copy.map(units).collect::<Vec<_>>(), [utf16("a"), utf16("b")]);
 	}
 
+	/// Compares [`JsStr::len_units`], [`JsStr::char_at`],
+	/// [`JsStr::char_code_at`], and [`JsStr::code_point_at`] against UTF-16
+	/// reference functions across randomized strings and edge-case `f64`
+	/// indices (`NaN`, fractions, infinities, negative values).
 	#[test]
 	fn unit_index_matches_spec() {
 		let mut rng = Rng::new();
@@ -1472,6 +1932,8 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`JsStr::len_units`] for every single UTF-16 code unit and for
+	/// multi-unit strings spanning SWAR 8-byte word and tail boundaries.
 	#[test]
 	fn len_units_counts_every_unit() {
 		for unit in all_units() {
@@ -1483,6 +1945,9 @@ mod tests {
 		}
 	}
 
+	/// Compares [`JsStr::is_valid_utf16`] and [`JsStr::to_valid_utf16`] against
+	/// [`valid_utf16_ref`], also verifying zero-allocation borrowing when
+	/// already valid and handling of `U+D000..=U+D7FF` non-surrogates.
 	#[test]
 	fn valid_utf16_matches_spec() {
 		let mut rng = Rng::new();
@@ -1501,11 +1966,15 @@ mod tests {
 		assert!(JsString::from("😀").is_valid_utf16());
 	}
 
+	/// Verifies that indexing, mutating methods (`truncate`, `replace_range`,
+	/// `split_off`), `AsRef<JsStr>`, and [`JsStr::lit`] panic on invalid
+	/// boundaries, out-of-bounds ranges, inverted ranges, or supplementary
+	/// characters in BMP-only conversions.
 	#[test]
 	fn slicing_rejects_mid_unit() {
 		use std::hint::black_box;
 		use std::panic::catch_unwind;
-		/// `€` = E2 82 AC
+		/// Helper creating a 3-byte BMP string (`€` = `E2 82 AC`).
 		fn euro() -> JsString {
 			JsString::from("€")
 		}
@@ -1533,18 +2002,21 @@ mod tests {
 		assert_eq!(s, euro());
 	}
 
+	/// Verifies the exact panic message for a non-boundary slice index.
 	#[test]
 	#[should_panic(expected = "byte index 2 is not a code unit boundary")]
 	fn slice_mid_unit_message() {
 		_ = std::hint::black_box(&JsString::from("€")[0..2]);
 	}
 
+	/// Verifies the exact panic message for an out-of-bounds slice index.
 	#[test]
 	#[should_panic(expected = "byte index 4 is out of bounds of a 3-byte string")]
 	fn slice_out_of_bounds_message() {
 		_ = std::hint::black_box(&JsString::from("€")[0..4]);
 	}
 
+	/// Verifies the exact panic message for an inverted slice range.
 	#[test]
 	#[should_panic(expected = "slice index starts at 3 but ends at 1")]
 	fn slice_inverted_message() {
@@ -1552,6 +2024,8 @@ mod tests {
 		_ = std::hint::black_box(&JsString::from("€")[start..end]);
 	}
 
+	/// Exhaustively tests [`JsStr::get`] over every `(start, end)` pair in
+	/// `0..=11` for a 10-byte mixed-width string.
 	#[test]
 	fn get_checks_boundaries() {
 		let s = JsString::from("a€😀");
@@ -1564,6 +2038,8 @@ mod tests {
 		}
 	}
 
+	/// Compares [`JsStr::split`] and [`JsStr::split_units`] against
+	/// [`split_ref`] on edge cases and randomized inputs.
 	#[test]
 	fn split_matches_spec() {
 		let cases = [(",a,", ","), ("", ","), ("", ""), ("aaa", "aa"), ("a😀b", "")];
@@ -1590,6 +2066,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`JsStr::as_str`] across every UTF-16 code unit, ensuring
+	/// `U+D000..=U+D7FF` returns `Some` while all surrogates (`0xD800..=0xDFFF`,
+	/// including paired surrogates) return `None`.
 	#[test]
 	fn as_str_detects_surrogates() {
 		for unit in all_units() {
@@ -1608,6 +2087,9 @@ mod tests {
 		assert!(JsString::from("😀").as_str().is_none());
 	}
 
+	/// Verifies CESU-8 byte widths and round-trip encoding/decoding across all
+	/// UTF-16 code units, [`JsStr::from_utf8`], [`JsStr::to_string_lossy`],
+	/// [`JsString::into_string_lossy`], and [`JsString::push_utf8_lossy`].
 	#[test]
 	fn unit_encoding() {
 		for unit in all_units() {
@@ -1642,6 +2124,10 @@ mod tests {
 		assert_eq!(s, *"a\u{FFFD}b");
 	}
 
+	/// Compares [`JsStr::find`], [`JsStr::rfind`], [`JsStr::contains`],
+	/// [`JsStr::starts_with`], [`JsStr::ends_with`], [`JsStr::strip_prefix`],
+	/// [`JsStr::split_once`], and [`JsStr::rsplit_once`] against UTF-16
+	/// reference functions on randomized inputs.
 	#[test]
 	fn search_matches_reference() {
 		let mut rng = Rng::new();
@@ -1671,6 +2157,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`JsStr::trim`], [`JsStr::trim_start`], [`JsStr::trim_end`], and
+	/// [`JsStr::trim_range`] against the full ECMAScript whitespace set
+	/// ([`JS_WHITESPACE`]), explicitly checking that `U+0085` is not trimmed.
 	#[test]
 	fn trim_matches_js_whitespace() {
 		let extra = JS_WHITESPACE.iter().copied().chain([0x0085]);
@@ -1692,6 +2181,10 @@ mod tests {
 		assert_eq!(units(JsString::from("\u{3000}😀\u{3000}").trim()), utf16("😀"));
 	}
 
+	/// Compares [`JsStr::replace_all`] and [`Replacer`] against
+	/// [`replace_all_ref`] across randomized inputs covering empty patterns,
+	/// short/long inputs, and every `$` replacement form (`$$`, `$&`, `` $` ``,
+	/// `$'`, and unknown `$`).
 	#[test]
 	fn replace_all_matches_reference() {
 		// `$`, `&`, `` ` ``, `'`, `1`, `<` build every `$` form
@@ -1717,6 +2210,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`JsStr::to_lowercase`] and [`JsStr::to_uppercase`] across the
+	/// ASCII fast path, borrowed UTF-8 path, and surrogate-containing path
+	/// (preserving context-sensitive mappings and unpaired surrogates).
 	#[test]
 	fn case_mapping_preserves_lone_surrogates() {
 		let runs = ["AΣ", "Bß", "x"];
@@ -1735,6 +2231,8 @@ mod tests {
 		}
 	}
 
+	/// Verifies that [`Ord`] and [`Eq`] on [`JsString`] match UTF-16 code-unit
+	/// ordering (for example, `U+FFFF > "😀"` because `0xFFFF > 0xD83D`).
 	#[test]
 	fn ordering_matches_utf16() {
 		// UTF-8 would sort `U+FFFF` (EF ..) below `😀` (F0 ..)
@@ -1748,6 +2246,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`Debug`](std::fmt::Debug) and [`Display`](std::fmt::Display)
+	/// formatting on [`JsStr`] and [`JsString`] with quotes, escapes, surrogate
+	/// pairs, and unpaired surrogates.
 	#[test]
 	fn debug_and_display() {
 		let s = js_string(&[0x61, 0x22, 0xD800, 0xD83D, 0xDE00, 0x0A]);
@@ -1756,6 +2257,9 @@ mod tests {
 		assert_eq!(format!("{:?}", &*s), format!("{s:?}"));
 	}
 
+	/// Verifies in-place [`JsString`] mutation methods (`split_off`,
+	/// `replace_range`, `push_str`, `truncate`, `push_utf8`, `as_mut_vec`, and
+	/// `clear`), including splitting between a surrogate pair.
 	#[test]
 	fn js_string_editing() {
 		// `a` | `€` (3 bytes) | `😀` (6 bytes) | `b`

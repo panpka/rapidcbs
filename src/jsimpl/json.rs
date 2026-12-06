@@ -298,6 +298,11 @@ impl<'a> Item<'a> {
 				}
 				out.push_str("]");
 			}
+			Self::Bool(_) | Self::Num(_) | Self::Str(_)
+				if key == JsStr::lit("__proto__") =>
+			{
+				self.push_json(out);
+			}
 			// strict mode: null/primitives take no props
 			_ => return None,
 		}

@@ -294,21 +294,52 @@ impl JsStr {
 
 	/// Returns the code unit at index `pos` as a string, like JS
 	/// `s.charAt(pos)`. Returns an empty string if `pos` is out of range.
+	///
+	/// `pos` is a UTF-16 code unit index converted like JS: `NaN` is `0` and
+	/// fractions are truncated. Finding the unit takes `O(pos)` time; use
+	/// [`split_units`](Self::split_units) to visit every unit.
 	pub fn char_at(&self, pos: f64) -> &Self {
-		let pos = super::to_int_or_inf(pos);
-		let start = (pos >= 0.0).then(|| self.unit_starts().nth(pos as usize)).flatten();
-		match start.and_then(|at| Some((at, self.unit_at(at)?.1))) {
-			Some((at, len)) => &self[at..at + len],
+		match self.unit_offset_js(pos) {
+			Some(at) => {
+				let (_, len) = self.unit_at(at).expect("a code unit");
+				&self[at..at + len]
+			}
 			None => Self::lit(""),
 		}
 	}
 
 	/// Returns the code unit at index `pos`, like JS `s.charCodeAt(pos)`.
 	/// Returns `NaN` if `pos` is out of range.
+	///
+	/// `pos` is converted like [`char_at`](Self::char_at); finding the unit
+	/// takes `O(pos)` time. Use [`units`](Self::units) to visit every unit.
 	pub fn char_code_at(&self, pos: f64) -> f64 {
-		let pos = super::to_int_or_inf(pos);
-		let unit = (pos >= 0.0).then(|| self.units().nth(pos as usize)).flatten();
-		unit.map_or(f64::NAN, f64::from)
+		let unit = self.unit_offset_js(pos).and_then(|at| self.unit_at(at));
+		unit.map_or(f64::NAN, |(unit, _)| f64::from(unit))
+	}
+
+	/// Returns the code point at code unit index `pos`, like JS
+	/// `s.codePointAt(pos)`. Returns `None` (JS `undefined`) if `pos` is out of
+	/// range.
+	///
+	/// A high surrogate followed by a low surrogate yields the combined
+	/// supplementary code point. Otherwise yields the code unit itself, so an
+	/// unpaired surrogate, or `pos` pointing at the low half of a pair, yields
+	/// the surrogate value.
+	///
+	/// `pos` is converted like [`char_at`](Self::char_at); finding the unit
+	/// takes `O(pos)` time. Use [`code_points`](Self::code_points) to visit
+	/// every code point.
+	pub fn code_point_at(&self, pos: f64) -> Option<u32> {
+		let at = self.unit_offset_js(pos)?;
+		let (unit, len) = self.unit_at(at)?;
+		if (0xD800..0xDC00).contains(&unit)
+			&& let Some((low @ 0xDC00..=0xDFFF, _)) = self.unit_at(at + len)
+		{
+			let high = u32::from(unit - 0xD800);
+			return Some(0x10000 + (high << 10 | u32::from(low - 0xDC00)));
+		}
+		Some(u32::from(unit))
 	}
 
 	/// Returns the subslice for byte `range`, or `None` if out of bounds,
@@ -536,6 +567,28 @@ impl JsStr {
 		out
 	}
 
+	/// Returns `true` if this string has no unpaired surrogates, so it is valid
+	/// UTF-16, like JS `s.isWellFormed()`.
+	///
+	/// Unlike [`as_str`](Self::as_str), surrogate pairs (supplementary
+	/// characters) are valid.
+	pub fn is_valid_utf16(&self) -> bool {
+		self.lone_surrogate(0).is_none()
+	}
+
+	/// Replaces each unpaired surrogate with `U+FFFD`
+	/// ([`char::REPLACEMENT_CHARACTER`]), like JS `s.toWellFormed()`.
+	///
+	/// Borrows without allocating when the string is already valid UTF-16.
+	pub fn to_valid_utf16(&self) -> Cow<'_, Self> {
+		if self.is_valid_utf16() {
+			return Cow::Borrowed(self);
+		}
+		let mut out = JsString::with_capacity(self.len());
+		self.push_valid_utf16(&mut out);
+		Cow::Owned(out)
+	}
+
 	/// Appends `self` with all occurrences of `from` replaced by `to` onto `out`.
 	pub(crate) fn push_replace_all<P: AsRef<Self> + ?Sized, Q: AsRef<Self> + ?Sized>(
 		&self,
@@ -585,6 +638,18 @@ impl JsStr {
 		self.push_case(out, str::to_uppercase, u8::to_ascii_uppercase);
 	}
 
+	/// Appends this string onto `out` with each unpaired surrogate replaced by
+	/// `U+FFFD`.
+	pub(crate) fn push_valid_utf16(&self, out: &mut JsString) {
+		let mut last = 0;
+		while let Some(at) = self.lone_surrogate(last) {
+			out.push_str(&self[last..at]);
+			out.push_unit(0xFFFD);
+			last = at + 3; // surrogates are 3 bytes
+		}
+		out.push_str(&self[last..]);
+	}
+
 	/// Decodes the UTF-16 code unit starting at byte offset `at`, returning
 	/// `(unit, byte_len)`.
 	fn unit_at(&self, at: usize) -> Option<(u16, usize)> {
@@ -608,6 +673,48 @@ impl JsStr {
 	/// Returns an iterator over the byte offsets where each code unit starts.
 	fn unit_starts(&self) -> impl Iterator<Item = usize> + '_ {
 		(0..self.0.len()).filter(|&at| !super::is_continuation(self.0[at]))
+	}
+
+	/// Byte offset where the code unit at index `index` starts; `None` if out
+	/// of range.
+	///
+	/// `O(index)`: CESU-8 units are 1–3 bytes, so unit starts must be counted.
+	fn unit_offset(&self, index: usize) -> Option<usize> {
+		self.unit_starts().nth(index)
+	}
+
+	/// Byte offset of the code unit at JS index `pos` (`ToIntegerOrInfinity`);
+	/// `None` if out of range.
+	fn unit_offset_js(&self, pos: f64) -> Option<usize> {
+		let pos = super::to_int_or_inf(pos);
+		// `as` saturates `+inf` and huge values to `usize::MAX`: out of range
+		if pos < 0.0 { None } else { self.unit_offset(pos as usize) }
+	}
+
+	/// Byte offset of the first unpaired surrogate at or after byte `from`.
+	fn lone_surrogate(&self, from: usize) -> Option<usize> {
+		let bytes = &self.0;
+		let mut at = from;
+		// every surrogate starts with `0xED`; so does `U+D000..=U+D7FF`
+		while let Some(found) = memchr::memchr(0xED, &bytes[at..]) {
+			let lead = at + found;
+			match bytes[lead + 1] {
+				// high: valid only if a low surrogate follows
+				0xA0..=0xAF => {
+					let paired = bytes.get(lead + 3) == Some(&0xED)
+						&& bytes.get(lead + 4).is_some_and(|b| (0xB0..=0xBF).contains(b));
+					if !paired {
+						return Some(lead);
+					}
+					at = lead + 6;
+				}
+				// low not consumed by a preceding high
+				0xB0..=0xBF => return Some(lead),
+				// `U+D000..=U+D7FF`: not a surrogate
+				_ => at = lead + 3,
+			}
+		}
+		None
 	}
 
 	/// Decodes the UTF-16 code unit ending at byte offset `end`, returning

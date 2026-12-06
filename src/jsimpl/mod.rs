@@ -43,7 +43,9 @@ pub(crate) fn is_plain_num(x: f64) -> bool {
 #[inline(always)]
 pub(crate) fn math_round(x: f64) -> f64 {
 	let floor = x.floor();
-	if x - floor >= 0.5 { floor + 1.0 } else { floor }
+	let rounded = if x - floor >= 0.5 { floor + 1.0 } else { floor };
+	// `-0.5 <= x < 0` rounds to `-0`, not `-1 + 1 = +0`
+	if rounded == 0.0 && x.is_sign_negative() { -0.0 } else { rounded }
 }
 
 /// = JS `Math.pow` / `**`

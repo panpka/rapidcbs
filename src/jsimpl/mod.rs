@@ -5,7 +5,7 @@ pub(crate) mod json;
 mod jsstr;
 
 pub(crate) use jsstr::Replacer;
-pub use jsstr::{JsStr, JsString};
+pub use jsstr::{JsSplit, JsStr, JsString};
 
 /// `true` for UTF-8 continuation byte
 #[inline(always)]

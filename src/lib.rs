@@ -9,4 +9,4 @@ pub use input::{
 	Budget, CharContext, ChatContext, CompatFlags, Context, HostContext, LLMsContext,
 	Message, Module, Options, UserContext, Variables,
 };
-pub use jsimpl::{JsStr, JsString};
+pub use jsimpl::{JsSplit, JsStr, JsString};

@@ -2896,6 +2896,42 @@ mod tests {
 		assert!(matches!(array.get(&key), Some(Prop::Undefined)));
 	}
 
+	/// Verifies [`inherited`] against Node 26 `({})[key]`: `__proto__`,
+	/// `constructor`, and every [`OBJECT_METHODS`] name are inherited, while
+	/// other keys (including methods of other prototypes and lone-surrogate
+	/// keys) are `undefined`.
+	#[test]
+	fn inherited_matches_node() {
+		let shown = |prop: Prop<'_>| {
+			let mut out = JsString::new();
+			prop.push_display(&mut out);
+			(out, prop.is_truthy())
+		};
+		let proto = inherited(JsStr::lit("__proto__")).map(shown);
+		assert_eq!(proto, Some((JsString::from("{}"), true)));
+		let ctor = JsString::from("function Object() { [native code] }");
+		assert_eq!(inherited(JsStr::lit("constructor")).map(shown), Some((ctor, true)));
+		for name in OBJECT_METHODS {
+			let text = JsString::from(format!("function {name}() {{ [native code] }}"));
+			let method = inherited(&JsStr::from_utf8(name)).map(shown);
+			assert_eq!(method, Some((text, true)));
+		}
+		for key in ["", "x", "length", "map", "toFixed", "trimLeft", "tostring"] {
+			assert!(inherited(&JsStr::from_utf8(key)).is_none(), "({{}})[{key:?}]");
+		}
+		let mut lone = JsString::from("toString");
+		lone.push_unit(0xD800);
+		assert!(inherited(&lone).is_none());
+		// same answers as a parsed empty object
+		let empty = Item::parse(JsStr::lit("{}")).expect("valid JSON");
+		let keys = ["__proto__", "constructor", "", "x", "length", "map", "toFixed"];
+		for key in keys.iter().chain(OBJECT_METHODS) {
+			let key = JsStr::from_utf8(key);
+			let got = inherited(&key).map_or_else(|| shown(Prop::Undefined), shown);
+			assert_eq!(Some(got), empty.get(&key).map(shown), "({{}})[{key:?}]");
+		}
+	}
+
 	/// Verifies [`Item::push_set`] against Node 26 [`SET`] vectors across
 	/// `null`, primitives (including `__proto__` no-ops), arrays (indices, holes,
 	/// and `length`), and objects (including own and inherited `__proto__`).

@@ -273,7 +273,12 @@ impl JsStr {
 
 	/// Returns the length in UTF-16 code units, like JS `s.length`.
 	pub fn len_units(&self) -> usize {
-		self.unit_starts().count()
+		// units = bytes - continuation bytes; SWAR over 8-byte words
+		let (words, tail) = self.0.as_chunks::<8>();
+		let words: usize =
+			words.iter().map(|&w| continuations(u64::from_le_bytes(w)) as usize).sum();
+		let tail = tail.iter().filter(|&&b| super::is_continuation(b)).count();
+		self.len() - words - tail
 	}
 
 	/// Returns an iterator over the UTF-16 code units of this string.
@@ -680,7 +685,33 @@ impl JsStr {
 	///
 	/// `O(index)`: CESU-8 units are 1–3 bytes, so unit starts must be counted.
 	fn unit_offset(&self, index: usize) -> Option<usize> {
-		self.unit_starts().nth(index)
+		let bytes = &self.0;
+		// ASCII prefix: unit index = byte offset
+		if index < bytes.len() && bytes[..=index].is_ascii() {
+			return Some(index);
+		}
+		// SWAR: skip 8-byte words whose unit starts all come before `index`
+		let mut left = index; // unit starts still to pass
+		let mut at = 0;
+		while let Some(word) = bytes.get(at..at + 8) {
+			let w = u64::from_le_bytes(word.try_into().expect("8 bytes"));
+			let starts = 8 - continuations(w) as usize;
+			if starts > left {
+				break;
+			}
+			left -= starts;
+			at += 8;
+		}
+		// target lies in this word or the tail
+		for (offset, &b) in bytes[at..].iter().enumerate() {
+			if !super::is_continuation(b) {
+				if left == 0 {
+					return Some(at + offset);
+				}
+				left -= 1;
+			}
+		}
+		None
 	}
 
 	/// Byte offset of the code unit at JS index `pos` (`ToIntegerOrInfinity`);
@@ -756,6 +787,11 @@ impl JsStr {
 		}
 		out.push_utf8(&map(&run));
 	}
+}
+
+#[inline(always)]
+fn continuations(w: u64) -> u32 {
+	(w & !(w << 1) & 0x8080_8080_8080_8080).count_ones()
 }
 
 /// Panics with the reason [`JsStr::check_range`] rejected `range`.

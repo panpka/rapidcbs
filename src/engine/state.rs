@@ -239,20 +239,61 @@ impl<'eng> Buffer<'eng> {
 	}
 
 	pub(super) fn unwind_frame(&mut self, depth: usize, limited: bool) {
-		while self.scopes.len() > depth {
-			let deep = limited && self.scopes.len() - depth >= RISU_SCOPE_LIMIT;
-			match self.scopes.pop().expect("len > depth") {
-				// deep tag: `{{` -> `<`
-				Scope::Tag(start) if deep => {
-					self.output.replace_range(start..start + 2, "<")
+		if self.scopes.len() <= depth {
+			return;
+		}
+		let cuts = self.scopes[depth..].iter().enumerate().filter_map(|(at, scope)| {
+			match *scope {
+				Scope::Tag(start) if limited && at + 1 >= RISU_SCOPE_LIMIT => {
+					Some(start..start + 2) // deep tag: `{{` -> `<`
 				}
-				Scope::Tag(_) => {}
-				// unclosed blocks emit `<`
-				Scope::Block { start, body, .. } => {
-					self.output.replace_range(start..body, "<")
+				Scope::Tag(_) => None,
+				// unclosed blocks emit `<`;
+				Scope::Block { start, body, .. } => Some(start..body),
+			}
+		});
+		let bytes = self.output.as_mut_vec();
+		let mut holes = 0;
+		let mut shrunk = 0;
+		let mut cursor = None;
+		for cut in cuts.clone() {
+			if cut.is_empty() {
+				holes += 1;
+				continue;
+			}
+			let write = match cursor {
+				Some((write, read)) => {
+					bytes.copy_within(read..cut.start, write);
+					write + (cut.start - read)
 				}
+				None => cut.start,
+			};
+			bytes[write] = b'<';
+			shrunk += cut.len() - 1;
+			cursor = Some((write + 1, cut.end));
+		}
+		if let Some((write, read)) = cursor {
+			let len = bytes.len();
+			bytes.copy_within(read..len, write);
+			bytes.truncate(write + (len - read));
+		}
+		// pass 2, backward: open a `<` at each empty cut
+		if holes > 0 {
+			let mut end = bytes.len();
+			bytes.resize(end + holes, b'<');
+			for cut in cuts.rev() {
+				if !cut.is_empty() {
+					shrunk -= cut.len() - 1;
+					continue;
+				}
+				let at = cut.start - shrunk; // where pass 1 left this cut
+				bytes.copy_within(at..end, at + holes);
+				holes -= 1;
+				bytes[at + holes] = b'<';
+				end = at;
 			}
 		}
+		self.scopes.truncate(depth);
 	}
 
 	pub(super) fn exit_frame(&mut self, base: usize, depth: usize, value: &JsStr) {

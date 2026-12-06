@@ -1183,16 +1183,14 @@ fn scan_quoted(bytes: &[u8]) -> usize {
 
 /// SWAR scan -> index of 1st special byte
 #[inline(always)]
-fn scan_plain<const SURROGATE: bool>(bytes: &[u8]) -> usize {
+fn scan_plain<const SURRO: bool>(bytes: &[u8]) -> usize {
 	let mut i = 0;
 	while i + 8 <= bytes.len() {
 		let w = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
 		let mut m = has_lt_0x20(w)
 			| has_zero(w ^ 0x2222_2222_2222_2222) // `"`
 			| has_zero(w ^ 0x5C5C_5C5C_5C5C_5C5C); // `\`
-		if SURROGATE {
-			m |= has_zero(w ^ 0xEDED_EDED_EDED_EDED); // CESU-8 surrogate lead
-		}
+		m |= has_zero(w ^ 0xEDED_EDED_EDED_EDED) & 0u64.wrapping_sub(u64::from(SURRO));
 		if m != 0 {
 			return i + (m.trailing_zeros() as usize >> 3);
 		}
@@ -1200,7 +1198,7 @@ fn scan_plain<const SURROGATE: bool>(bytes: &[u8]) -> usize {
 	}
 	while i < bytes.len() {
 		let b = bytes[i];
-		if b < 0x20 || b == b'"' || b == b'\\' || (SURROGATE && b == 0xED) {
+		if b < 0x20 || b == b'"' || b == b'\\' || (SURRO && b == 0xED) {
 			return i;
 		}
 		i += 1;

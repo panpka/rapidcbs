@@ -215,7 +215,6 @@ pub(super) fn split(
 	let s = args.next()?;
 	let items: Vec<Item> = match args.next() {
 		None => vec![Item::from(s)],
-		Some(sep) if sep.is_empty() => s.split_units().map(Item::from).collect(),
 		Some(sep) => s.split(sep).map(Item::from).collect(),
 	};
 	make_array(limit, &items, out)

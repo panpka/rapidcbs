@@ -515,25 +515,6 @@ impl JsStr {
 		at
 	}
 
-	/// Validates CESU-8 byte `range` and returns the corresponding subslice.
-	///
-	/// Every safe slicing and range-mutating entry point routes through this
-	/// check. Because [`as_str`](Self::as_str) passes the byte slice to
-	/// `from_utf8_unchecked`, allowing a slice to split a multi-byte code unit
-	/// would violate the CESU-8 invariant and cause undefined behavior.
-	///
-	/// # Panics
-	///
-	/// Panics via [`slice_error_fail`] if `range` is inverted, out of bounds, or
-	/// not aligned to UTF-16 code-unit boundaries.
-	#[track_caller]
-	fn check_range(&self, range: Range<usize>) -> &Self {
-		match self.get(range.clone()) {
-			Some(s) => s,
-			None => slice_error_fail(self, range),
-		}
-	}
-
 	/// Returns the CESU-8 byte offset of the first occurrence of `pat`, or
 	/// `None` if `pat` is not found.
 	///
@@ -641,7 +622,10 @@ impl JsStr {
 	/// Panics if `pat` is a `&str` or `&String` containing a supplementary
 	/// character (`U+10000` or above), via [`AsRef<JsStr>`].
 	pub fn split<'a, P: AsRef<Self> + ?Sized>(&'a self, pat: &'a P) -> JsSplit<'a> {
-		JsSplit { rest: Some(self), pat: pat.as_ref() }
+		let pat = pat.as_ref();
+		// `"".split("")` is `[]`, not `[""]`
+		let rest = (!(pat.is_empty() && self.is_empty())).then_some(self);
+		JsSplit { rest, pat }
 	}
 
 	/// Returns an iterator over one-UTF-16-code-unit substrings, matching
@@ -670,7 +654,9 @@ impl JsStr {
 		pat: &P,
 	) -> Option<(&Self, &Self)> {
 		let len = pat.as_ref().len();
-		self.find(pat).map(|at| (&self[..at], &self[at + len..]))
+		self.find(pat).map(|at| {
+			(self.slice_trusted(0..at), self.slice_trusted(at + len..self.len()))
+		})
 	}
 
 	/// Splits this string on the last occurrence of `pat`, returning
@@ -685,7 +671,9 @@ impl JsStr {
 		pat: &P,
 	) -> Option<(&Self, &Self)> {
 		let len = pat.as_ref().len();
-		self.rfind(pat).map(|at| (&self[..at], &self[at + len..]))
+		self.rfind(pat).map(|at| {
+			(self.slice_trusted(0..at), self.slice_trusted(at + len..self.len()))
+		})
 	}
 
 	/// Returns a subslice with leading and trailing JavaScript whitespace
@@ -695,7 +683,7 @@ impl JsStr {
 	/// (`U+000B`) and BOM (`U+FEFF`), and excludes NEXT LINE (`U+0085`).
 	#[inline]
 	pub fn trim(&self) -> &Self {
-		&self[self.trim_range()]
+		self.slice_trusted(self.trim_range())
 	}
 
 	/// Returns a subslice with leading JavaScript whitespace removed, matching
@@ -720,7 +708,8 @@ impl JsStr {
 				break;
 			}
 		}
-		&self[start..]
+		// `start` advanced by whole code units
+		self.slice_trusted(start..self.len())
 	}
 
 	/// Returns a subslice with trailing JavaScript whitespace removed, matching
@@ -746,7 +735,8 @@ impl JsStr {
 				break;
 			}
 		}
-		&self[..end]
+		// `end` moved back by whole code units
+		self.slice_trusted(0..end)
 	}
 
 	/// Returns the CESU-8 byte range kept by [`trim`](Self::trim), so that
@@ -1036,6 +1026,76 @@ impl JsStr {
 		let start =
 			(end.saturating_sub(3)..end).rev().find(|&at| !is_continuation(self.0[at]))?;
 		self.unit_at(start)
+	}
+
+	/// Validates CESU-8 byte `range` and returns the corresponding subslice.
+	///
+	/// Every safe slicing and range-mutating entry point routes through this
+	/// check. Because [`as_str`](Self::as_str) passes the byte slice to
+	/// `from_utf8_unchecked`, allowing a slice to split a multi-byte code unit
+	/// would violate the CESU-8 invariant and cause undefined behavior.
+	///
+	/// # Panics
+	///
+	/// Panics via [`slice_error_fail`] if `range` is inverted, out of bounds, or
+	/// not aligned to UTF-16 code-unit boundaries.
+	#[track_caller]
+	fn check_range(&self, range: Range<usize>) -> &Self {
+		match self.get(range.clone()) {
+			Some(s) => s,
+			None => slice_error_fail(self, range),
+		}
+	}
+
+	/// Returns the subslice for byte `range` without runtime boundary checks.
+	///
+	/// Hot internal paths (`split_once`, `trim`, etc.) call this instead of
+	/// [`check_range`](Self::check_range) so those helpers stay small enough to
+	/// inline into their callers.
+	///
+	/// # Preconditions
+	///
+	/// `range` must be valid (`start <= end <= len`) and aligned to UTF-16
+	/// code-unit boundaries (for example, derived from [`find`](Self::find) or
+	/// whole-unit iteration). Verified with `debug_assert!` in debug builds.
+	#[inline(always)]
+	fn slice_trusted(&self, range: Range<usize>) -> &Self {
+		debug_assert!(self.get(range.clone()).is_some(), "not a code unit boundary");
+		Self::from_bytes(&self.0[range])
+	}
+
+	/// Performs one [`JsSplit`] step, returning `(part, rest)` around the next
+	/// delimiter `pat`, or `None` if no further split is possible.
+	///
+	/// - When `pat` is non-empty, behaves like [`split_once`](Self::split_once).
+	/// - When `pat` is empty, delegates to [`split_unit`](Self::split_unit),
+	///   which splits after the first code unit and returns `None` when only
+	///   one code unit remains (so [`JsSplit::next`] yields it as the last
+	///   item).
+	///
+	/// Keeping the `pat.is_empty()` branch here keeps [`JsSplit::next`] small.
+	/// When `pat` is a constant, the compiler eliminates the branch after
+	/// inlining.
+	#[inline]
+	fn split_step(&self, pat: &Self) -> Option<(&Self, &Self)> {
+		if pat.is_empty() {
+			return self.split_unit();
+		}
+		let at = self.find(pat)?;
+		Some((self.slice_trusted(0..at), self.slice_trusted(at + pat.len()..self.len())))
+	}
+
+	/// Splits off the first UTF-16 code unit for an empty delimiter, returning
+	/// `(first_unit, rest)`, or `None` if `self` has at most one code unit.
+	///
+	/// Marked `#[cold]` and `#[inline(never)]` so the rare empty-delimiter path
+	/// does not bloat [`split_step`](Self::split_step) or [`JsSplit::next`].
+	#[cold]
+	#[inline(never)]
+	fn split_unit(&self) -> Option<(&Self, &Self)> {
+		let (_, len) = self.unit_at(0).expect("a non-empty rest");
+		(len < self.len())
+			.then(|| (self.slice_trusted(0..len), self.slice_trusted(len..self.len())))
 	}
 
 	/// Appends a case-mapped copy of `self` onto `out`, preserving unpaired
@@ -1469,20 +1529,16 @@ impl<'a> Iterator for JsSplit<'a> {
 
 	/// Returns the next substring before the delimiter, or the final remainder.
 	///
-	/// When the delimiter is empty, steps forward by one UTF-16 code unit at a
-	/// time and stops when the remaining slice is empty.
+	/// When the delimiter is empty, yields one UTF-16 code unit at a time.
+	///
+	/// Marked `#[inline(always)]` because callers typically pass a constant
+	/// delimiter (such as `"\n"` or `"::"`). Inlining lets the compiler remove
+	/// the empty-delimiter check and specialize the search (for example, to a
+	/// single `memchr` call).
+	#[inline(always)]
 	fn next(&mut self) -> Option<&'a JsStr> {
 		let rest = self.rest?;
-		if self.pat.is_empty() {
-			// `find("")` never advance
-			let Some((_, len)) = rest.unit_at(0) else {
-				self.rest = None;
-				return None;
-			};
-			self.rest = Some(&rest[len..]);
-			return Some(&rest[..len]);
-		}
-		match rest.split_once(self.pat) {
+		match rest.split_step(self.pat) {
 			Some((part, rest)) => {
 				self.rest = Some(rest);
 				Some(part)

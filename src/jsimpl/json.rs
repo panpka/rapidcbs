@@ -462,6 +462,21 @@ pub(crate) fn parse(s: &JsStr) -> Option<Vec<Item<'_>>> {
 	JsonParser::parse(s, JsonParser::read_val)
 }
 
+/// Looks up `key` on an object with no own properties, matching JavaScript
+/// `({})[key]`: only members inherited from `Object.prototype` exist.
+///
+/// Returns [`Prop::Proto`] for `"__proto__"`, [`Prop::Method`] for
+/// `"constructor"` and the [`OBJECT_METHODS`], and `None` for every other
+/// key (`undefined`). Agrees with [`Item::get`] on an empty object, without
+/// parsing one.
+pub(crate) fn inherited(key: &JsStr) -> Option<Prop<'static>> {
+	Some(match key.as_bytes() {
+		b"__proto__" => Prop::Proto("{}"),
+		b"constructor" => Prop::Method("Object"),
+		key => Prop::Method(OBJECT_METHODS.iter().find(|m| m.as_bytes() == key)?),
+	})
+}
+
 /// Counts the elements of a valid JSON array without decoding or allocating
 /// [`Item`] values.
 ///

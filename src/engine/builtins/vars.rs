@@ -2,6 +2,7 @@ use rustc_hash::FxHashMap;
 
 use super::{Args, Eval};
 use crate::input::{Context, Options};
+use crate::jsimpl::json::{self, Prop};
 use crate::jsimpl::{self, JsStr, JsString};
 
 pub(in crate::engine) type Vars = FxHashMap<JsString, JsString>;
@@ -27,8 +28,26 @@ pub(super) fn ret(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
 	Some(Eval::Return)
 }
 
-pub(super) fn getglobalvar<'a>(ctx: &'a Context, mut args: Args) -> Option<Eval<'a>> {
-	Some(Eval::borrowed(ctx.vars.global(args.next_str())))
+pub(super) fn getglobalvar<'a>(
+	opt: &Options,
+	ctx: &'a Context,
+	mut args: Args,
+	out: &mut JsString,
+) -> Option<Eval<'a>> {
+	let key = args.next_str();
+	let compat = opt.compat;
+	if compat.leak_proto
+		&& let Some(member) = json::inherited(key)
+		&& !ctx.vars.globals.contains_key(key)
+	{
+		// non-string result: original render throws
+		if compat.render_throw {
+			return Some(Eval::Throw);
+		}
+		push_member(&member, out);
+		return Some(Eval::Scratch);
+	}
+	Some(Eval::borrowed(ctx.vars.global(key)))
 }
 
 pub(super) fn setdefaultvar(
@@ -45,18 +64,43 @@ pub(super) fn setdefaultvar(
 	Some(Eval::borrowed(JsStr::lit("")))
 }
 
-pub(super) fn gettempvar<'a>(vars: &'a Vars, mut args: Args) -> Option<Eval<'a>> {
-	let value = vars.get(args.next_str());
-	Some(Eval::borrowed(value.map_or(JsStr::lit(""), |v| v)))
+pub(super) fn gettempvar<'a>(
+	opt: &Options,
+	vars: &'a Vars,
+	mut args: Args,
+	out: &mut JsString,
+) -> Option<Eval<'a>> {
+	let key = args.next_str();
+	if let Some(value) = vars.get(key) {
+		return Some(Eval::borrowed(value));
+	}
+	if opt.compat.leak_proto
+		&& let Some(member) = json::inherited(key)
+	{
+		push_member(&member, out);
+		return Some(Eval::Scratch);
+	}
+	Some(Eval::borrowed(JsStr::lit("")))
 }
 
 pub(super) fn settempvar(
+	opt: &Options,
 	vars: &mut Vars,
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let name = args.next_str();
-	match args.next() {
+	let mut value = args.next();
+	if opt.compat.leak_proto {
+		match json::inherited(name) {
+			// a string assigned to the inherited `__proto__` setter is dropped
+			Some(Prop::Proto(_)) => return Some(Eval::borrowed(JsStr::lit(""))),
+			// an own `undefined` still shadows the inherited member: reads `""`
+			Some(_) => value = value.or(Some(JsStr::lit(""))),
+			None => {}
+		}
+	}
+	match value {
 		Some(value) => match vars.get_mut(name) {
 			Some(old) => {
 				old.clear();
@@ -104,6 +148,14 @@ pub(super) fn addvar(
 		ctx.vars.set_local(key, Some(&*out));
 	}
 	Some(Eval::borrowed(JsStr::lit("")))
+}
+
+fn push_member(member: &Prop<'_>, out: &mut JsString) {
+	match member {
+		// `String(Object.prototype)`
+		Prop::Proto(_) => out.push_str("[object Object]"),
+		member => member.push_display(out),
+	}
 }
 
 fn runs_var(opt: &Options) -> Option<bool> {

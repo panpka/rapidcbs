@@ -1,11 +1,37 @@
+//! Node.js-compatible Base64 encoding and decoding.
+//!
+//! [`encode`] matches `Buffer.from(bytes).toString('base64')` (standard
+//! RFC 4648 Base64 with `=` padding).
+//!
+//! [`decode`] matches `Buffer.from(s, 'base64')`. Unlike strict Base64
+//! decoders, Node.js accepts both standard (`+`, `/`) and URL-safe (`-`, `_`)
+//! alphabets, ignores invalid characters, stops at the first `=`, and inspects
+//! only the low 8 bits of each UTF-16 code unit.
+
 use std::ptr;
 
 use super::{JsStr, JsString};
 
+/// Lookup value in [`DECODE`] for bytes that are ignored during decoding.
+///
+/// Both `SKIP` and [`STOP`] are `>= 64`, so a single bitwise OR across a chunk
+/// detects any non-digit byte when the result is `>= 64`.
 const SKIP: u8 = 0xFE;
+
+/// Lookup value in [`DECODE`] for `=`, which stops decoding immediately.
 const STOP: u8 = 0xFF;
+
+/// Standard Base64 alphabet (RFC 4648 Section 4) used by [`encode`].
 const DIGITS: &[u8; 64] =
 	b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Byte-to-6-bit-value lookup table used by [`decode`] and [`decode_tail`].
+///
+/// Maps:
+/// - Standard digits (`A`–`Z`, `a`–`z`, `0`–`9`, `+`, `/`) to `0..64`.
+/// - URL-safe digits (`-`, `_`) to `62` and `63`.
+/// - `=` to [`STOP`].
+/// - All other byte values to [`SKIP`].
 const DECODE: [u8; 256] = {
 	let mut table = [SKIP; 256];
 	let mut i = 0;
@@ -19,7 +45,13 @@ const DECODE: [u8; 256] = {
 	table
 };
 
-/// Appends Node's `buf.toString('base64')`.
+/// Encodes `bytes` as standard Base64 and appends the result to `out`.
+///
+/// Matches Node.js `Buffer.from(bytes).toString('base64')`:
+/// - Uses the standard RFC 4648 Section 4 alphabet (`A`–`Z`, `a`–`z`, `0`–`9`,
+///   `+`, `/`).
+/// - Pads the output with `=` to a multiple of 4 ASCII characters.
+/// - Appends directly to `out` without clearing its existing contents.
 pub(crate) fn encode(bytes: &[u8], out: &mut JsString) {
 	let buf = out.as_mut_vec();
 	buf.reserve(bytes.len().div_ceil(3) * 4);
@@ -33,7 +65,31 @@ pub(crate) fn encode(bytes: &[u8], out: &mut JsString) {
 	}
 }
 
-/// Node's lenient `Buffer.from(s, 'base64')`.
+/// Decodes a Base64-encoded [`JsStr`] into bytes using Node.js rules.
+///
+/// Matches Node.js `Buffer.from(s, 'base64')`:
+/// - Accepts both standard (`+`, `/`) and URL-safe (`-`, `_`) alphabets,
+///   including mixed use in the same string.
+/// - Stops immediately at the first `=` character; all characters after it are
+///   ignored. Trailing `=` padding is optional.
+/// - Ignores any non-Base64 characters (such as whitespace or punctuation)
+///   instead of returning an error.
+/// - Discards trailing incomplete bits when the remaining bits are fewer than
+///   8 (for example, a single trailing digit provides 6 bits and produces no
+///   byte).
+/// - For non-ASCII characters, inspects only the low 8 bits (`unit as u8`) of
+///   each UTF-16 code unit, matching Node.js. For example, `U+0141` (`Ł`) is
+///   read as `0x41` (`'A'`, value `0`), and `U+013D` (`Ľ`) is read as `0x3D`
+///   (`'='`, stop). Supplementary characters are read as two UTF-16 surrogate
+///   code units.
+///
+/// # Implementation
+///
+/// Uses an ASCII fast path that decodes full 16-byte and 4-byte groups directly
+/// into the output buffer and skips ignored ASCII bytes between groups. Because
+/// the fast path consumes only complete 4-digit groups and ASCII bytes
+/// (`< 0x80`), it always exits with 0 buffered bits on a valid CESU-8 code-unit
+/// boundary. Any remaining input is then decoded by [`decode_tail`].
 pub(crate) fn decode(s: &JsStr) -> Vec<u8> {
 	let bytes = s.as_bytes();
 	let len = bytes.len();
@@ -59,7 +115,8 @@ pub(crate) fn decode(s: &JsStr) -> Vec<u8> {
 					| u64::from(d[7]) << 16)
 					.to_be_bytes()
 			};
-			// SAFETY: `4 * written <= 3 * at` and `at + 16 <= len`, so `written + 12 <= cap`
+			// SAFETY: `4 * written <= 3 * at` and `at + 16 <= len`,
+			//         so `written + 12 <= cap`
 			unsafe {
 				ptr::copy_nonoverlapping(pack(&d[..8]).as_ptr(), dst.add(written), 6);
 				ptr::copy_nonoverlapping(pack(&d[8..]).as_ptr(), dst.add(written + 6), 6);
@@ -107,7 +164,14 @@ pub(crate) fn decode(s: &JsStr) -> Vec<u8> {
 	out
 }
 
-/// Decode base64 digits until `=`; skip junk
+/// Decodes Base64 digits from a byte stream and appends the bytes to `out`.
+///
+/// Each item in `chars` is either an ASCII byte or the low 8 bits of a UTF-16
+/// code unit. Valid 6-bit digits are accumulated in order, and a full byte is
+/// pushed to `out` whenever at least 8 bits are buffered.
+///
+/// Stops on [`STOP`] (`'='`), skips bytes mapped to [`SKIP`], and discards any
+/// remaining bits fewer than 8 at the end of the iterator.
 fn decode_tail(chars: impl Iterator<Item = u8>, out: &mut Vec<u8>) {
 	let (mut acc, mut bits) = (0u32, 0);
 	for c in chars {

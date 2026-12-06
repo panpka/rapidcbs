@@ -122,6 +122,20 @@ impl AsRef<JsStr> for JsString {
 	}
 }
 
+impl AsRef<[u8]> for JsStr {
+	/// Borrow CESU-8 bytes
+	fn as_ref(&self) -> &[u8] {
+		&self.0
+	}
+}
+
+impl AsRef<[u8]> for JsString {
+	/// Borrow CESU-8 bytes
+	fn as_ref(&self) -> &[u8] {
+		&self.0
+	}
+}
+
 impl Borrow<JsStr> for JsString {
 	/// Borrow as `JsStr`
 	fn borrow(&self) -> &JsStr {
@@ -181,7 +195,6 @@ impl JsStr {
 	/// otherwise allocates a [`JsString`] with supplementary characters
 	/// re-encoded as CESU-8 surrogate pairs.
 	pub fn from_utf8(s: &str) -> Cow<'_, Self> {
-		// branchless scan for 4-byte UTF-8
 		if s.as_bytes().iter().fold(0, |max, &b| max.max(b)) < 0xF0 {
 			return Cow::Borrowed(Self::from_bytes(s.as_bytes()));
 		}
@@ -314,6 +327,21 @@ impl JsStr {
 		self.0.get(at).is_none_or(|&b| !super::is_continuation(b))
 	}
 
+	pub fn is_unit_boundary(&self, at: usize) -> bool {
+		at <= self.len() && self.is_boundary(at)
+	}
+
+	pub fn floor_unit_boundary(&self, at: usize) -> usize {
+		if at >= self.len() {
+			return self.len();
+		}
+		let mut at = at;
+		while !self.is_boundary(at) {
+			at -= 1;
+		}
+		at
+	}
+
 	/// Returns the subslice for byte `range`.
 	///
 	/// Every slicing path that is reachable from safe code goes through this
@@ -374,14 +402,19 @@ impl JsStr {
 		self.0.strip_prefix(&pat.as_ref().0).map(Self::from_bytes)
 	}
 
+	/// Returns the remainder after removing suffix `pat`, or `None` if absent.
+	pub fn strip_suffix<P: AsRef<Self> + ?Sized>(&self, pat: &P) -> Option<&Self> {
+		self.0.strip_suffix(&pat.as_ref().0).map(Self::from_bytes)
+	}
+
 	/// Returns an iterator over substrings separated by the delimiter `pat`,
 	/// like JS `s.split(pat)`.
 	///
 	/// An empty `pat` splits into one-code-unit substrings, like
 	/// [`split_units`](Self::split_units): surrogate pairs are split in two,
 	/// and an empty string yields nothing.
-	pub fn split<'a, P: AsRef<Self> + ?Sized>(&'a self, pat: &'a P) -> Split<'a> {
-		Split { rest: Some(self), pat: pat.as_ref() }
+	pub fn split<'a, P: AsRef<Self> + ?Sized>(&'a self, pat: &'a P) -> JsSplit<'a> {
+		JsSplit { rest: Some(self), pat: pat.as_ref() }
 	}
 
 	/// Returns an iterator over one-code-unit substrings, like JS
@@ -657,6 +690,92 @@ impl From<&str> for JsString {
 	}
 }
 
+impl From<String> for JsString {
+	fn from(s: String) -> Self {
+		if s.as_bytes().iter().fold(0, |max, &b| max.max(b)) < 0xF0 {
+			Self(s.into_bytes())
+		} else {
+			Self::from(s.as_str())
+		}
+	}
+}
+
+impl From<&JsStr> for JsString {
+	fn from(s: &JsStr) -> Self {
+		s.to_owned()
+	}
+}
+
+impl From<Cow<'_, JsStr>> for JsString {
+	fn from(s: Cow<'_, JsStr>) -> Self {
+		s.into_owned()
+	}
+}
+
+impl PartialEq<str> for JsString {
+	fn eq(&self, other: &str) -> bool {
+		**self == *other
+	}
+}
+
+impl FromIterator<u16> for JsString {
+	fn from_iter<I: IntoIterator<Item = u16>>(iter: I) -> Self {
+		let mut s = Self::new();
+		s.extend(iter);
+		s
+	}
+}
+
+impl FromIterator<char> for JsString {
+	fn from_iter<I: IntoIterator<Item = char>>(iter: I) -> Self {
+		let mut s = Self::new();
+		s.extend(iter);
+		s
+	}
+}
+
+impl<'a> FromIterator<&'a JsStr> for JsString {
+	fn from_iter<I: IntoIterator<Item = &'a JsStr>>(iter: I) -> Self {
+		let mut s = Self::new();
+		s.extend(iter);
+		s
+	}
+}
+
+impl Extend<u16> for JsString {
+	fn extend<I: IntoIterator<Item = u16>>(&mut self, iter: I) {
+		let iter = iter.into_iter();
+		self.reserve(iter.size_hint().0);
+		iter.for_each(|unit| self.push_unit(unit));
+	}
+}
+
+impl Extend<char> for JsString {
+	fn extend<I: IntoIterator<Item = char>>(&mut self, iter: I) {
+		let iter = iter.into_iter();
+		self.reserve(iter.size_hint().0);
+		iter.for_each(|c| self.push_char(c));
+	}
+}
+
+impl<'a> Extend<&'a JsStr> for JsString {
+	fn extend<I: IntoIterator<Item = &'a JsStr>>(&mut self, iter: I) {
+		iter.into_iter().for_each(|s| self.push_str(s));
+	}
+}
+
+impl std::fmt::Write for JsString {
+	fn write_str(&mut self, s: &str) -> std::fmt::Result {
+		self.push_utf8(s);
+		Ok(())
+	}
+
+	fn write_char(&mut self, c: char) -> std::fmt::Result {
+		self.push_char(c);
+		Ok(())
+	}
+}
+
 impl std::fmt::Display for JsString {
 	/// Same as `JsStr` display
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -792,8 +911,13 @@ impl JsString {
 	}
 
 	/// Reserves capacity for at least `additional` more bytes.
-	pub(crate) fn reserve(&mut self, additional: usize) {
+	pub fn reserve(&mut self, additional: usize) {
 		self.0.reserve(additional);
+	}
+
+	/// Returns this string's capacity in bytes.
+	pub fn capacity(&self) -> usize {
+		self.0.capacity()
 	}
 
 	/// Returns a mutable reference to the underlying CESU-8 byte buffer.
@@ -806,12 +930,15 @@ impl JsString {
 
 /// Iterator over substrings separated by a delimiter, created by
 /// [`JsStr::split`].
-pub struct Split<'a> {
+#[derive(Clone, Debug)]
+pub struct JsSplit<'a> {
 	rest: Option<&'a JsStr>,
 	pat: &'a JsStr,
 }
 
-impl<'a> Iterator for Split<'a> {
+impl std::iter::FusedIterator for JsSplit<'_> {}
+
+impl<'a> Iterator for JsSplit<'a> {
 	type Item = &'a JsStr;
 
 	/// Next part; last part = rest

@@ -63,10 +63,7 @@ impl<'src> Frame<'src> {
 			&& len <= at
 		{
 			let to = at - len;
-			let mut start = to;
-			while source.get(start..at).is_none() {
-				start -= 1;
-			}
+			let start = source.floor_unit_boundary(to);
 			// fill split CESU-8 unit with spaces
 			let bytes = source.as_mut_vec();
 			bytes[start..to].fill(b' ');

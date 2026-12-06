@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.0] - 2026-12-07
+
+### Changed
+
+- **Breaking:** Mark `CompatFlags` `#[non_exhaustive]` and add `CompatFlags::leak_proto` (`false` in `CompatFlags::PANPKA`, `true` in `CompatFlags::COMPAT`). Downstream code should construct custom flags by starting from `CompatFlags::PANPKA` or `CompatFlags::COMPAT` instead of a struct literal (#15).
+
+### Fixed
+
+- Mirror `risuChatParser`'s `Object.prototype` key leakage (`__proto__`, `constructor`, `toString`, etc.) in `tempvar`, `settempvar`, and `getglobalvar` when `CompatFlags::leak_proto` is enabled (#14, #15).
+
 ## [0.1.2] - 2026-12-07
 
 ### Fixed

@@ -7,12 +7,6 @@ mod jsstr;
 pub(crate) use jsstr::Replacer;
 pub use jsstr::{JsSplit, JsStr, JsString};
 
-/// `true` for UTF-8 continuation byte
-#[inline(always)]
-pub(crate) fn is_continuation(b: u8) -> bool {
-	b & 0xC0 == 0x80
-}
-
 /// = JS `LineTerminator` test
 #[inline(always)]
 pub(crate) fn is_line_terminator(unit: u16) -> bool {

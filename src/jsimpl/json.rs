@@ -192,9 +192,12 @@ impl<'a> Item<'a> {
 		})
 	}
 
-	/// JavaScript `Number(item)`.
-	pub(crate) fn to_number(&self) -> f64 {
-		match self {
+	/// JavaScript `Number(item)`; `None` if it throws a `TypeError`.
+	///
+	/// Converting an object with an own `toString` key throws (see
+	/// [`push_string`](Self::push_string)), as does an array holding one.
+	pub(crate) fn to_number(&self) -> Option<f64> {
+		Some(match self {
 			Self::Null => 0.0,
 			Self::Bool(b) => f64::from(u8::from(*b)),
 			Self::Str(s) => to_number(s),
@@ -202,25 +205,32 @@ impl<'a> Item<'a> {
 			// `Number(String(array))`
 			Self::Array(raw) => {
 				let mut text = JsString::new();
-				JsonParser { rest: raw }.stringify_js(&mut text).expect("valid array");
+				JsonParser { rest: raw }.stringify_js(&mut text)?;
 				to_number(&text)
 			}
+			Self::Object(raw) if has_own_to_string(raw) => return None,
 			Self::Object(_) => f64::NAN,
-		}
+		})
 	}
 
-	/// JavaScript `String(item)`.
-	pub(crate) fn push_string(&self, out: &mut JsString) {
+	/// JavaScript `String(item)`; `None` if it throws a `TypeError`, in which
+	/// case `out` may hold partial output.
+	///
+	/// A parsed object with an own `toString` key holds a non-callable value
+	/// there, and its inherited `valueOf` returns the object itself, so the
+	/// conversion finds no primitive and throws. An array throws if any
+	/// element (at any depth) does.
+	pub(crate) fn push_string(&self, out: &mut JsString) -> Option<()> {
 		match self {
 			Self::Str(s) => out.push_str(s),
 			Self::Num(x) => push_number(out, *x),
 			Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
 			Self::Null => out.push_str("null"),
-			Self::Array(raw) => {
-				JsonParser { rest: raw }.stringify_js(out).expect("valid array");
-			}
+			Self::Array(raw) => JsonParser { rest: raw }.stringify_js(out)?,
+			Self::Object(raw) if has_own_to_string(raw) => return None,
 			Self::Object(_) => out.push_str("[object Object]"),
 		}
+		Some(())
 	}
 
 	/// JavaScript `JSON.stringify(item)`.
@@ -323,7 +333,7 @@ impl Prop<'_> {
 		match self {
 			Self::Undefined => out.push_str("null"),
 			Self::Value(item @ (Item::Array(_) | Item::Object(_))) => item.push_json(out),
-			Self::Value(item) => item.push_string(out),
+			Self::Value(item) => item.push_string(out).expect("primitives convert"),
 			Self::Method(name) => {
 				out.push_str("function ");
 				out.push_utf8(name);
@@ -754,7 +764,6 @@ impl<'a> JsonParser<'a> {
 		}
 	}
 
-	/// Write 1 value as JS `String(value)`
 	fn stringify_js(&mut self, out: &mut JsString) -> Option<()> {
 		// `Array.toString` flattens via `join(",")`
 		let mut depth = 0usize;
@@ -770,7 +779,11 @@ impl<'a> JsonParser<'a> {
 					}
 				}
 				b'{' => {
+					let start = self.rest;
 					self.skip_val()?;
+					if has_own_to_string(&start[..start.len() - self.rest.len()]) {
+						return None;
+					}
 					out.push_str("[object Object]");
 				}
 				b'"' => self.read_str_into(out)?,
@@ -1187,6 +1200,10 @@ fn scan_plain<const SURROGATE: bool>(bytes: &[u8]) -> usize {
 		i += 1;
 	}
 	bytes.len()
+}
+
+fn has_own_to_string(raw: &JsStr) -> bool {
+	JsonParser { rest: raw }.read_member(JsStr::lit("toString")).is_some()
 }
 
 /// SWAR: high bit set per zero byte

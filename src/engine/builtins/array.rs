@@ -69,7 +69,9 @@ pub(super) fn range(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
-	let arr: Vec<f64> = parse_array(s).iter().map(Item::to_number).collect();
+	// only `start`, `end`, `step` convert; `Number(item)` throws: tag kept
+	let arr: Vec<f64> =
+		parse_array(s).iter().take(3).map(Item::to_number).collect::<Option<_>>()?;
 	let (start, end, step) = match arr[..] {
 		[] => (0.0, f64::NAN, 1.0),
 		[end] => (0.0, end, 1.0),
@@ -187,7 +189,10 @@ pub(super) fn element(
 				// next step parses `String(array)`
 				Prop::Value(array @ Item::Array(_)) if !last => {
 					let mut s = JsString::new();
-					array.push_string(&mut s);
+					// `String(array)` throws inside the original's try: `null`
+					if array.push_string(&mut s).is_none() {
+						return null;
+					}
 					s
 				}
 				// `String(value)` parses to no object
@@ -357,7 +362,8 @@ fn join_with(
 		}
 		// `join` prints `null` as `""`
 		if !matches!(item, Item::Null) {
-			item.push_string(out);
+			// `String(item)` throws: tag kept
+			item.push_string(out)?;
 		}
 		if out.len() > limit {
 			return Some(Eval::Over);
@@ -405,7 +411,11 @@ fn check_bools(mut args: Args, all: bool) -> Option<Eval<'static>> {
 	Some(Eval::bool(hit))
 }
 
-fn fold_numbers<T>(mut args: Args, init: T, f: impl FnMut(T, f64) -> T) -> Option<T> {
+fn fold_numbers<T>(
+	mut args: Args,
+	init: T,
+	mut f: impl FnMut(T, f64) -> T,
+) -> Option<T> {
 	let first = args.next()?;
 	let num = |x: f64| if x.is_nan() { 0.0 } else { x };
 	Some(match args.next() {
@@ -414,7 +424,10 @@ fn fold_numbers<T>(mut args: Args, init: T, f: impl FnMut(T, f64) -> T) -> Optio
 			.chain(args)
 			.map(|arg| num(jsimpl::to_number(arg)))
 			.fold(init, f),
-		None => parse_array(first).iter().map(|item| num(item.to_number())).fold(init, f),
+		// `Number(item)` throws: tag kept
+		None => parse_array(first)
+			.iter()
+			.try_fold(init, |acc, item| Some(f(acc, num(item.to_number()?))))?,
 	})
 }
 

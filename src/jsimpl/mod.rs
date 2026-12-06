@@ -1,3 +1,20 @@
+//! JavaScript runtime helpers for the CBS engine.
+//!
+//! This module implements the subset of ECMAScript semantics that CBS builtins
+//! rely on without embedding a JavaScript VM:
+//!
+//! - [`jsstr`] (re-exported as [`JsStr`], [`JsString`], [`JsSplit`], and
+//!   [`Replacer`]): UTF-16 string operations stored in CESU-8.
+//! - [`json`]: lazy JSON parsing, JavaScript property access, and bounded
+//!   serialization.
+//! - [`b64`]: Base64 encoding and decoding matching `Buffer.from(..., "base64")`.
+//! - Top-level helpers in this file: ECMAScript whitespace/line-terminator
+//!   classification, numeric parsing (`Number`, `parseFloat`, `parseInt`),
+//!   number formatting (`String`, `toFixed`, `toString(16)`), math and integer
+//!   conversions (`Math.round`, `Math.pow`, `%`, `ToInt32`, `ToUint16`,
+//!   `ToIntegerOrInfinity`, `ToBoolean`), array/string index helpers (`at`,
+//!   `splice`, `repeat`), and UTF-8 `TextDecoder` decoding.
+
 use std::ops::Range;
 
 pub(crate) mod b64;
@@ -7,20 +24,31 @@ mod jsstr;
 pub(crate) use jsstr::Replacer;
 pub use jsstr::{JsSplit, JsStr, JsString};
 
-/// = JS `LineTerminator` test
+/// Returns `true` if `unit` is an ECMAScript `LineTerminator`.
+///
+/// Matches LF (`U+000A`), CR (`U+000D`), line separator (`U+2028`), and
+/// paragraph separator (`U+2029`).
 #[inline(always)]
 pub(crate) fn is_line_terminator(unit: u16) -> bool {
 	matches!(unit, 0xA | 0xD | 0x2028 | 0x2029)
 }
 
-/// = JS `\s` test for ASCII byte
+/// Returns `true` if ASCII byte `b` matches JavaScript `\s`.
+///
+/// Matches HT (`0x09`), LF (`0x0A`), VT (`0x0B`), FF (`0x0C`), CR (`0x0D`),
+/// and space (`0x20`). Unlike [`u8::is_ascii_whitespace`], JavaScript includes
+/// vertical tab (`0x0B`).
 #[inline(always)]
 pub(crate) fn is_ascii_whitespace(b: u8) -> bool {
 	// not `u8::is_ascii_whitespace`: JS adds VT
 	matches!(b, 9..=13 | b' ')
 }
 
-/// = JS `\s` test for 1 unit
+/// Returns `true` if UTF-16 code unit `unit` matches JavaScript `\s`
+/// (ECMAScript `WhiteSpace` or `LineTerminator`).
+///
+/// Unlike [`char::is_whitespace`], JavaScript includes BOM (`U+FEFF`) and
+/// excludes NEL (`U+0085`). Lone surrogates (`0xD800..=0xDFFF`) return `false`.
 #[inline(always)]
 pub(crate) fn is_whitespace(unit: u16) -> bool {
 	// JS adds BOM, drops NEL
@@ -28,18 +56,29 @@ pub(crate) fn is_whitespace(unit: u16) -> bool {
 		.is_some_and(|c| c == '\u{FEFF}' || (c != '\u{85}' && c.is_whitespace()))
 }
 
-/// = JS array index test (`< 2^32 - 1`)
+/// Returns `true` if `x` is a valid JavaScript array index.
+///
+/// A JavaScript array index is an integer in `0..=2^32 - 2` (`0..u32::MAX`).
+/// `-0.0` returns `true` because JavaScript converts `-0` to `"0"`.
 pub(crate) fn is_array_index(x: f64) -> bool {
 	x >= 0.0 && x.fract() == 0.0 && x < f64::from(u32::MAX)
 }
 
-/// `String(x)` has no `e+`/`e-`; NaN -> false
+/// Returns `true` if JavaScript `String(x)` formats `x` without an exponent
+/// (`e+` or `e-`).
+///
+/// Returns `true` for zero, `±Infinity`, and finite values with
+/// `1e-6 <= |x| < 1e21`. Returns `false` for `NaN` and values that use
+/// scientific notation.
 #[inline(always)]
 pub(crate) fn is_plain_num(x: f64) -> bool {
 	x == 0.0 || x.is_infinite() || (1e-6..1e21).contains(&x.abs())
 }
 
-/// = JS `Math.round` (ties -> +inf)
+/// Rounds `x` to the nearest integer, matching JavaScript `Math.round(x)`.
+///
+/// Half-way ties round toward `+Infinity`. Values in `[-0.5, 0.0)` round to
+/// `-0.0`, matching ECMAScript rather than returning `+0.0` from `-1.0 + 1.0`.
 #[inline(always)]
 pub(crate) fn math_round(x: f64) -> f64 {
 	let floor = x.floor();
@@ -48,14 +87,23 @@ pub(crate) fn math_round(x: f64) -> f64 {
 	if rounded == 0.0 && x.is_sign_negative() { -0.0 } else { rounded }
 }
 
-/// = JS `Math.pow` / `**`
+/// Computes `x` raised to the power `y`, matching JavaScript `Math.pow(x, y)`
+/// and `x ** y`.
+///
+/// Handles the two ECMAScript cases where [`f64::powf`] returns `1.0` instead
+/// of `NaN`: `y` is `NaN` (even when `x == 1.0`), or `|x| == 1.0` and `y` is
+/// infinite.
 #[inline(always)]
 pub(crate) fn math_pow(x: f64, y: f64) -> f64 {
 	// Rust `powf` returns `1.0` here
 	if y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) { f64::NAN } else { x.powf(y) }
 }
 
-/// = JS `%`; exact int path
+/// Computes the floating-point remainder `x % y`, matching JavaScript `%`.
+///
+/// Uses an exact `i64` fast path when both operands are exact integers with
+/// `|x|, |y| < 2^53` and `y != 0`, preserving `-0.0` when `x` is negative and
+/// the remainder is zero.
 #[inline(always)]
 pub(crate) fn math_rem(x: f64, y: f64) -> f64 {
 	// 2^53 limit; avoids saturated `i64` casts
@@ -69,14 +117,22 @@ pub(crate) fn math_rem(x: f64, y: f64) -> f64 {
 	x % y
 }
 
-/// = JS `a.at(i)` index; `None` if out
+/// Resolves a relative index against `len`, matching JavaScript `at(i)`.
+///
+/// Converts `i` via [`to_int_or_inf`], adds `len` when negative, and returns
+/// `None` if the resulting index lies outside `0..len`.
 pub(crate) fn rel_index(i: f64, len: usize) -> Option<usize> {
 	let i = to_int_or_inf(i);
 	let i = if i < 0.0 { i + len as f64 } else { i };
 	(0.0..len as f64).contains(&i).then_some(i as usize)
 }
 
-/// = JS `a.splice(start, count, ...)` range
+/// Computes the removal range for JavaScript `Array.prototype.splice` on an
+/// array of length `len`.
+///
+/// Converts `start` and `count` via [`to_int_or_inf`], resolves a negative
+/// `start` from `len` clamped to `0..=len`, and clamps `count` to
+/// `0..=(len - start)`.
 pub(crate) fn splice_range(start: f64, count: f64, len: usize) -> Range<usize> {
 	let len = len as f64;
 	let start = to_int_or_inf(start);
@@ -85,12 +141,21 @@ pub(crate) fn splice_range(start: f64, count: f64, len: usize) -> Range<usize> {
 	start as usize..(start + count) as usize
 }
 
-/// = JS `ToBoolean` for f64
+/// Converts `x` to a boolean, matching ECMAScript `ToBoolean(x)`.
+///
+/// Returns `false` for `+0.0`, `-0.0`, and `NaN`, and `true` for all other
+/// numbers.
 pub(crate) fn to_boolean(x: f64) -> bool {
 	x != 0.0 && !x.is_nan()
 }
 
-/// = JS `Number(s)`
+/// Parses `s` into a number, matching JavaScript `Number(s)`
+/// (`StringToNumber`).
+///
+/// Trims leading and trailing JavaScript whitespace; empty or whitespace-only
+/// strings return `0.0`. Accepts signed decimal floats, signed `Infinity`, and
+/// unsigned `0x`/`0o`/`0b` prefixes (case-insensitive). Returns `NaN` if the
+/// syntax is invalid or trailing characters remain.
 pub(crate) fn to_number(s: &JsStr) -> f64 {
 	let bytes = s.trim().as_bytes();
 	if bytes.is_empty() {
@@ -112,22 +177,38 @@ pub(crate) fn to_number(s: &JsStr) -> f64 {
 	if scan_float(bytes) == Some(bytes.len()) { parse_f64(bytes) } else { f64::NAN }
 }
 
-/// = JS `ToIntegerOrInfinity`
+/// Converts `x` to an integer or infinity, matching ECMAScript
+/// `ToIntegerOrInfinity(x)`.
+///
+/// Maps `NaN` to `+0.0` and truncates all other values toward zero, preserving
+/// `-0.0` and `±Infinity`.
 pub(crate) fn to_int_or_inf(x: f64) -> f64 {
 	if x.is_nan() { 0.0 } else { x.trunc() }
 }
 
-/// = JS `ToInt32`
+/// Converts `x` to a signed 32-bit integer, matching ECMAScript `ToInt32(x)`.
+///
+/// Returns `0` for `NaN` and `±Infinity`. Otherwise truncates toward zero,
+/// reduces modulo `2^32`, and reinterprets the low 32 bits as `i32`.
 pub(crate) fn to_int32(x: f64) -> i32 {
 	if x.is_finite() { x.trunc().rem_euclid(4294967296.0) as u32 as i32 } else { 0 }
 }
 
-/// = JS `ToUint16`
+/// Converts `x` to an unsigned 16-bit integer, matching ECMAScript
+/// `ToUint16(x)`.
+///
+/// Returns `0` for `NaN` and `±Infinity`. Otherwise truncates toward zero and
+/// reduces modulo `2^16`.
 pub(crate) fn to_uint16(x: f64) -> u16 {
 	if x.is_finite() { x.trunc().rem_euclid(65536.0) as u16 } else { 0 }
 }
 
-/// = JS `parseFloat(s)`
+/// Parses a leading floating-point number from `s`, matching JavaScript
+/// `parseFloat(s)`.
+///
+/// Skips leading JavaScript whitespace, consumes the longest valid decimal or
+/// `Infinity` prefix (ignoring trailing characters), and returns `NaN` if no
+/// valid prefix exists.
 pub(crate) fn parse_float(s: &JsStr) -> f64 {
 	if let Some((x, _)) = fast_int(s.as_bytes()) {
 		return x;
@@ -136,7 +217,12 @@ pub(crate) fn parse_float(s: &JsStr) -> f64 {
 	scan_float(bytes).map_or(f64::NAN, |end| parse_f64(&bytes[..end]))
 }
 
-/// = JS `parseInt(s)`; `hex` -> base 16
+/// Parses a leading integer from `s`, matching JavaScript `parseInt(s)` (when
+/// `hex` is `false`) or `parseInt(s, 16)` (when `hex` is `true`).
+///
+/// Skips leading JavaScript whitespace, accepts an optional `+` or `-` sign,
+/// and treats a `0x`/`0X` prefix as base 16 regardless of `hex`. Stops at the
+/// first non-digit and returns `NaN` if no digits are present.
 pub(crate) fn parse_int(s: &JsStr, hex: bool) -> f64 {
 	let bytes = s.trim_start().as_bytes();
 	let (neg, bytes) = match bytes {
@@ -159,7 +245,13 @@ pub(crate) fn parse_int(s: &JsStr, hex: bool) -> f64 {
 	if neg { -x } else { x }
 }
 
-/// = JS `s.repeat(count)` count; `None` = `RangeError`
+/// Validates and returns the repetition count for JavaScript
+/// `s.repeat(count)`.
+///
+/// Converts `count` via [`to_int_or_inf`] and returns `None` (JavaScript
+/// `RangeError`) if `count` is negative, `+Infinity`, or if the resulting
+/// UTF-16 length exceeds V8's maximum string length (`2^29 - 24`). Returns
+/// `Some(0)` immediately when `s` is empty and `count` is valid.
 pub(crate) fn repeat_count(s: &JsStr, count: f64) -> Option<usize> {
 	// V8 max string length
 	const MAX_LEN: f64 = ((1 << 29) - 24) as f64;
@@ -176,7 +268,17 @@ pub(crate) fn repeat_count(s: &JsStr, count: f64) -> Option<usize> {
 	Some(count as usize)
 }
 
-/// = JS `n.toString(16)` for ints
+/// Appends the lowercase base-16 representation of integer `x` to `out`,
+/// matching JavaScript `x.toString(16)`.
+///
+/// Non-finite values delegate to [`push_number`]. Values with `|x| >= 2^64`
+/// extract the IEEE-754 mantissa and exponent directly and emit trailing zero
+/// nibbles so large exact powers of two format without precision loss.
+///
+/// # Preconditions
+///
+/// Finite `x` must be an integer (`x.fract() == 0.0`); asserted in debug
+/// builds.
 pub(crate) fn push_hex(out: &mut JsString, x: f64) {
 	if !x.is_finite() {
 		return push_number(out, x);
@@ -212,7 +314,10 @@ pub(crate) fn push_hex(out: &mut JsString, x: f64) {
 	}
 }
 
-/// = JS `n.toFixed(digits)`; `None` = `RangeError`
+/// Appends JavaScript `x.toFixed(digits)` to `out`.
+///
+/// Converts `digits` via [`to_int_or_inf`] and returns `None` (JavaScript
+/// `RangeError`) if `digits` is outside `0..=100`.
 pub(crate) fn push_fixed(out: &mut JsString, x: f64, digits: f64) -> Option<()> {
 	let digits = to_int_or_inf(digits);
 	if !(0.0..=100.0).contains(&digits) {
@@ -222,7 +327,11 @@ pub(crate) fn push_fixed(out: &mut JsString, x: f64, digits: f64) -> Option<()> 
 	Some(())
 }
 
-/// = JS `String(n)` for f64
+/// Appends JavaScript `String(x)` (`Number::toString`) to `out`.
+///
+/// Uses a direct integer formatting fast path for exact integers with
+/// `|x| < 2^53` (formatting `-0.0` as `"0"`) and delegates all other values to
+/// `ryu_js`.
 pub(crate) fn push_number(out: &mut JsString, x: f64) {
 	// fast path: exact int `< 2^53`
 	if x.fract() == 0.0 && x.abs() < 9_007_199_254_740_992.0 {
@@ -247,14 +356,23 @@ pub(crate) fn push_number(out: &mut JsString, x: f64) {
 	out.push_str(ryu_js::Buffer::new().format(x));
 }
 
-/// = JS `new TextDecoder().decode(bytes)`
+/// Decodes UTF-8 `bytes` into `out`, matching JavaScript
+/// `new TextDecoder().decode(bytes)`.
+///
+/// Strips one leading UTF-8 BOM (`0xEF 0xBB 0xBF`) if present and replaces
+/// invalid byte sequences with `U+FFFD`.
 pub(crate) fn decode_text(out: &mut JsString, bytes: &[u8]) {
 	// drops leading BOM
 	let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
 	out.push_utf8_lossy(bytes);
 }
 
-/// Length of float prefix; `None` if none
+/// Returns the byte length of the longest JavaScript float literal prefix in
+/// `bytes`, or `None` if no valid prefix starts at index `0`.
+///
+/// Recognizes an optional `+`/`-` sign, `Infinity`, decimal digits with an
+/// optional `.` (requiring at least one digit), and an optional `e`/`E`
+/// exponent (consumed only when followed by at least one digit).
 fn scan_float(bytes: &[u8]) -> Option<usize> {
 	let sign = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
 	if bytes[sign..].starts_with(b"Infinity") {
@@ -280,7 +398,11 @@ fn scan_float(bytes: &[u8]) -> Option<usize> {
 	Some(end)
 }
 
-/// Fast parse of <= 15 digit int
+/// Fast-path parser for an ASCII integer of 1 to 15 digits (with optional
+/// leading `-`) not followed by `.`, `e`, or `E`.
+///
+/// Returns `(value, bytes_consumed)` when the prefix fits in `f64` without
+/// rounding, or `None` to fall back to the general float scanner.
 fn fast_int(bytes: &[u8]) -> Option<(f64, usize)> {
 	let sign = usize::from(bytes.first() == Some(&b'-'));
 	let digits = bytes[sign..].iter().take_while(|b| b.is_ascii_digit()).count();
@@ -295,12 +417,20 @@ fn fast_int(bytes: &[u8]) -> Option<(f64, usize)> {
 	Some((if sign == 1 { -x } else { x }, end))
 }
 
-/// Parse decimal text; NaN if bad
+/// Parses decimal ASCII `bytes` as `f64`, returning `NaN` on invalid UTF-8 or
+/// parse failure.
 fn parse_f64(bytes: &[u8]) -> f64 {
 	std::str::from_utf8(bytes).ok().and_then(|s| s.parse().ok()).unwrap_or(f64::NAN)
 }
 
-/// Digits in base `2^bits` -> f64, round-to-even
+/// Parses ASCII `digits` in base `2^bits` (`bits` in `{1, 3, 4}` for binary,
+/// octal, or hexadecimal) into an `f64` with IEEE-754 round-to-even rounding.
+///
+/// Collects the leading 64 significant bits into `head`, counts remaining bits
+/// in `extra`, and collapses dropped bits into `sticky`. Setting bit 0 of
+/// `head` when `sticky` is true preserves round-to-even during the `u64 as f64`
+/// cast, which is then scaled by [`exact_exp2`]`(extra)`. Returns `NaN` if
+/// `digits` is empty or contains an invalid digit.
 fn parse_radix(digits: &[u8], bits: u32) -> f64 {
 	if digits.is_empty() {
 		return f64::NAN;
@@ -328,6 +458,15 @@ fn parse_radix(digits: &[u8], bits: u32) -> f64 {
 	(head | u64::from(sticky)) as f64 * exact_exp2(extra)
 }
 
+/// Returns the exact IEEE-754 `f64` value `2^exp` without calling `f64::powi`.
+///
+/// Returns `f64::INFINITY` for `exp > 1023`, and otherwise constructs the
+/// normal exponent bits directly via `((exp + 1023) as u64) << 52`.
+///
+/// # Preconditions
+///
+/// `exp >= -1022` (subnormal powers are not supported; asserted in debug
+/// builds).
 fn exact_exp2(exp: i32) -> f64 {
 	debug_assert!(exp >= -1022, "subnormal powers are not supported");
 	if exp > 1023 { f64::INFINITY } else { f64::from_bits(((exp + 1023) as u64) << 52) }
@@ -887,7 +1026,8 @@ mod tests {
 		("   ", ["0", "NaN", "NaN", "NaN"]),
 	];
 
-	/// Hand-picked strings as `[Number(s), parseFloat(s), parseInt(s), parseInt(s, 16)]` (Node 26).
+	/// Hand-picked strings as `[Number(s), parseFloat(s), parseInt(s),
+	/// parseInt(s, 16)]` (Node 26).
 	const STRING_NUMBERS: &[(&str, [&str; 4])] = &[
 		("Infinity", ["Infinity", "Infinity", "NaN", "NaN"]),
 		("-Infinity", ["-Infinity", "-Infinity", "NaN", "NaN"]),
@@ -1082,7 +1222,8 @@ mod tests {
 		("１２", ["NaN", "NaN", "NaN", "NaN"]),
 	];
 
-	/// `[String(x), Math.round(x), x.toFixed(0), x.toFixed(2), x.toFixed(20)]` (Node 26).
+	/// Expected `[String(x), Math.round(x), x.toFixed(0), x.toFixed(2),
+	/// x.toFixed(20)]` vectors (Node 26).
 	const NUMBER_STRINGS: &[(&str, [&str; 5])] = &[
 		("0", ["0", "0", "0", "0.00", "0.00000000000000000000"]),
 		("-0", ["0", "-0", "0", "0.00", "0.00000000000000000000"]),
@@ -1805,8 +1946,9 @@ mod tests {
 		("Infinity", "Infinity", 5, 5..5),
 	];
 
-	/// Copies `"a".repeat(len).repeat(count)` emits, or `None` for a `RangeError` (Node 26;
-	/// counts past 10^6 are not built, but their `RangeError` check is real).
+	/// Copy count `"a".repeat(len).repeat(count)` emits, or `None` for a
+	/// `RangeError` (Node 26; counts past 10^6 are not built, but their
+	/// `RangeError` check is real).
 	const REPEAT: &[(usize, &str, Option<usize>)] = &[
 		(0, "NaN", Some(0)),
 		(0, "-Infinity", None),
@@ -1879,13 +2021,16 @@ mod tests {
 		(&[0xF0, 0x9F, 0x98], "�"),
 	];
 
+	/// Deterministic xorshift64 PRNG used by randomized property tests.
 	struct Rng(u64);
 
 	impl Rng {
+		/// Creates a generator with a fixed non-zero seed.
 		fn new() -> Self {
 			Self(0x9E37_79B9_7F4A_7C15)
 		}
 
+		/// Advances the xorshift64 state and returns the next `u64`.
 		fn next(&mut self) -> u64 {
 			self.0 ^= self.0 << 13;
 			self.0 ^= self.0 >> 7;
@@ -1893,10 +2038,13 @@ mod tests {
 			self.0
 		}
 
+		/// Returns a pseudo-random integer in `0..n`.
 		fn below(&mut self, n: u64) -> u64 {
 			(self.next() >> 8) % n
 		}
 
+		/// Generates a random `f64` biased across raw bit patterns, integers,
+		/// quarter-integers, milli-decimals, and exact powers of two.
 		fn f64(&mut self) -> f64 {
 			let sign = if self.below(2) == 0 { 1.0 } else { -1.0 };
 			match self.below(5) {
@@ -1908,6 +2056,8 @@ mod tests {
 			}
 		}
 
+		/// Generates a non-empty digit string of length `1..=max_len` drawn
+		/// from `alphabet`.
 		fn digits(&mut self, alphabet: &[u8], max_len: u64) -> String {
 			let len = 1 + self.below(max_len);
 			(0..len)
@@ -1916,6 +2066,8 @@ mod tests {
 		}
 	}
 
+	/// Parses a JavaScript number rendering (`NaN`, `Infinity`, `-Infinity`,
+	/// or a decimal float) into an `f64`.
 	fn num(s: &str) -> f64 {
 		match s {
 			"NaN" => f64::NAN,
@@ -1925,16 +2077,20 @@ mod tests {
 		}
 	}
 
+	/// Returns `true` if `a` and `b` have identical IEEE-754 bits (so `-0.0`
+	/// differs from `+0.0`) or are both `NaN`.
 	fn same(a: f64, b: f64) -> bool {
 		a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
 	}
 
+	/// Runs `write` against a fresh [`JsString`] buffer and returns it.
 	fn text(write: impl FnOnce(&mut JsString)) -> JsString {
 		let mut out = JsString::new();
 		write(&mut out);
 		out
 	}
 
+	/// Enumerates every string of length `0..=max_len` over [`NUM_SYNTAX`].
 	fn short_texts(max_len: usize) -> Vec<String> {
 		let mut texts = vec![String::new()];
 		let mut frontier = texts.clone();
@@ -1948,6 +2104,8 @@ mod tests {
 		texts
 	}
 
+	/// Reference implementation of ECMAScript `ToInt32`/`ToUint16` modular
+	/// reduction for finite numbers whose magnitude is below `2^120`.
 	fn modulo_ref(x: f64, modulus: i128) -> i128 {
 		if !x.is_finite() || x.abs() >= exact_exp2(120) {
 			return 0;
@@ -1955,6 +2113,8 @@ mod tests {
 		(x.trunc() as i128).rem_euclid(modulus)
 	}
 
+	/// Reference implementation of ECMAScript `Math.round(x)`, handling
+	/// non-finite values, integers, `(-0.5, 0)`, and `(0, 0.5)` explicitly.
 	fn round_ref(x: f64) -> f64 {
 		if !x.is_finite() || x.fract() == 0.0 {
 			x
@@ -1968,6 +2128,9 @@ mod tests {
 		}
 	}
 
+	/// Exhaustively checks [`to_number`], [`parse_float`], and [`parse_int`]
+	/// (decimal and hex) on every string of length `<= SHORT_LEN` over
+	/// [`NUM_SYNTAX`] against [`SHORT_NUMBERS`].
 	#[test]
 	fn short_strings_to_number_match_node() {
 		let expected: FxHashMap<&str, [&str; 4]> =
@@ -1992,6 +2155,8 @@ mod tests {
 		assert_eq!((texts.len(), found), (all, short.count()));
 	}
 
+	/// Verifies [`to_number`], [`parse_float`], and [`parse_int`] against
+	/// hand-picked Node 26 edge cases in [`STRING_NUMBERS`].
 	#[test]
 	fn strings_to_number_match_node() {
 		for &(text, row) in STRING_NUMBERS {
@@ -2004,6 +2169,9 @@ mod tests {
 		}
 	}
 
+	/// Compares [`to_number`] and [`parse_int`] on random base-2, base-8, and
+	/// base-16 strings against `u128 as f64`, and checks [`exact_exp2`] at
+	/// `2^1023`, overflow, and `2^-1022`.
 	#[test]
 	fn radix_strings_round_like_u128() {
 		let mut rng = Rng::new();
@@ -2028,6 +2196,8 @@ mod tests {
 		assert!(same(exact_exp2(-1022), f64::MIN_POSITIVE));
 	}
 
+	/// Verifies [`push_number`], [`math_round`], and [`push_fixed`] (for 0, 2,
+	/// and 20 fraction digits) against Node 26 vectors in [`NUMBER_STRINGS`].
 	#[test]
 	fn numbers_to_string_match_node() {
 		for &(x, [string, rounded, fixed0, fixed2, fixed20]) in NUMBER_STRINGS {
@@ -2041,6 +2211,8 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`push_fixed`] rounding and `RangeError` bounds against
+	/// [`FIXED_DIGITS`].
 	#[test]
 	fn fixed_digits_match_node() {
 		for &(x, digits, expected) in FIXED_DIGITS {
@@ -2051,6 +2223,8 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`push_number`] and [`is_plain_num`] on random `f64` values
+	/// against `ryu_js`.
 	#[test]
 	fn push_number_matches_ryu() {
 		let mut rng = Rng::new();
@@ -2063,6 +2237,8 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`push_hex`] against [`HEX_STRINGS`] and against `u128` hex
+	/// formatting for random integer `f64` values below `2^128`.
 	#[test]
 	fn hex_matches_node_and_u128() {
 		for &(x, expected) in HEX_STRINGS {
@@ -2081,6 +2257,8 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`math_pow`] and [`math_rem`] against Node 26 edge cases in
+	/// [`POW`] and [`REM`].
 	#[test]
 	fn math_matches_node() {
 		for &(x, y, expected) in POW {
@@ -2096,6 +2274,8 @@ mod tests {
 		}
 	}
 
+	/// Compares [`math_rem`] against Rust `%` and [`math_round`] against
+	/// [`round_ref`] on random `f64` values.
 	#[test]
 	fn math_matches_reference() {
 		let mut rng = Rng::new();
@@ -2108,6 +2288,9 @@ mod tests {
 		}
 	}
 
+	/// Compares [`to_int32`], [`to_uint16`], [`to_int_or_inf`], and
+	/// [`to_boolean`] against [`modulo_ref`] and direct definitions on edge
+	/// cases and random `f64` values.
 	#[test]
 	fn integer_conversions_match_reference() {
 		let mut rng = Rng::new();
@@ -2138,6 +2321,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`rel_index`], [`splice_range`], [`repeat_count`], and
+	/// [`is_array_index`] against [`AT`], [`SPLICE`], [`REPEAT`], and
+	/// [`ARRAY_INDEX`].
 	#[test]
 	fn indices_match_node() {
 		for &(i, len, expected) in AT {
@@ -2156,6 +2342,8 @@ mod tests {
 		}
 	}
 
+	/// Exhaustively verifies [`is_whitespace`], [`is_line_terminator`], and
+	/// [`is_ascii_whitespace`] over all `u16` code units and ASCII bytes.
 	#[test]
 	fn character_classes_match_spec() {
 		for unit in 0..=u16::MAX {
@@ -2168,6 +2356,8 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`decode_text`] (including BOM stripping and invalid-UTF-8
+	/// replacement) against [`DECODE`].
 	#[test]
 	fn decode_matches_node() {
 		for &(bytes, expected) in DECODE {

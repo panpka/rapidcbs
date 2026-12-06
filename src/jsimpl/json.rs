@@ -1,4 +1,28 @@
 //! JavaScript JSON parsing, property access, and `JSON.stringify` normalization.
+//!
+//! This module implements the subset of ECMAScript (Node 26) JSON and object
+//! semantics needed by CBS array and dictionary built-ins, operating directly
+//! on CESU-8 [`JsStr`] slices:
+//! - **Lazy parsing**: [`Item::parse`] validates the full JSON syntax once,
+//!   decodes primitive values immediately, and stores arrays and objects as
+//!   validated raw JSON slices (`&JsStr`) parsed on demand.
+//! - **Stack-safe traversal**: [`JsonParser::skip_val`], [`JsonParser::stringify`],
+//!   and [`JsonParser::stringify_js`] use an explicit stack or depth counter
+//!   instead of recursion, so deeply nested inputs cannot overflow the call stack.
+//! - **SWAR string scanning**: [`scan_plain`] scans 8 bytes at a time for quotes,
+//!   backslashes, control bytes (`< 0x20`), and optionally CESU-8 surrogate lead
+//!   bytes (`0xED`).
+//! - **Exact byte limits**: [`JsonWriter`] caps output growth at a caller-supplied
+//!   byte limit without over-allocating.
+//!
+//! # Main entry points
+//!
+//! - [`Item`]: Parsed JSON value supporting [`Item::parse`], [`Item::get`],
+//!   [`Item::to_number`], [`Item::push_string`], [`Item::push_json`], and
+//!   [`Item::push_set`].
+//! - [`Prop`]: Result of JavaScript property lookup (`value[key]`).
+//! - [`parse`] and [`count_array`]: Array-specific parsing and element counting.
+//! - [`push_items`], [`push_array`], and [`push_object`]: Bounded JSON builders.
 
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
@@ -7,7 +31,8 @@ use rustc_hash::FxHashMap;
 
 use super::{JsStr, JsString, push_number, to_boolean, to_number};
 
-/// `String.prototype` methods (Node 26)
+/// Method names inherited from `String.prototype` (Node 26), used by
+/// [`Item::get`] when looking up non-index properties on [`Item::Str`].
 const STRING_METHODS: &[&str] = &[
 	"anchor",
 	"at",
@@ -56,7 +81,8 @@ const STRING_METHODS: &[&str] = &[
 	"toLowerCase",
 	"toUpperCase",
 ];
-/// `Array.prototype` methods (Node 26)
+/// Method names inherited from `Array.prototype` (Node 26), used by
+/// [`Item::get`] when looking up non-index properties on [`Item::Array`].
 const ARRAY_METHODS: &[&str] = &[
 	"at",
 	"concat",
@@ -95,7 +121,8 @@ const ARRAY_METHODS: &[&str] = &[
 	"toSpliced",
 	"with",
 ];
-/// `Object.prototype` methods (Node 26)
+/// Method names inherited from `Object.prototype` (Node 26), inherited by all
+/// non-null [`Item`] values during [`Item::get`].
 const OBJECT_METHODS: &[&str] = &[
 	"__defineGetter__",
 	"__defineSetter__",
@@ -109,27 +136,40 @@ const OBJECT_METHODS: &[&str] = &[
 	"toLocaleString",
 ];
 
-/// A JSON valuevalue, keeping its JavaScript type.
+/// A parsed JSON value preserving its JavaScript type.
+///
+/// Primitives are decoded eagerly, while [`Array`](Self::Array) and
+/// [`Object`](Self::Object) store validated raw JSON slices that are parsed
+/// lazily on demand.
 pub(crate) enum Item<'a> {
+	/// JSON `null`.
 	Null,
+	/// JSON `true` or `false`.
 	Bool(bool),
+	/// Unescaped JSON string (borrowed when the source contained no escapes).
 	Str(Cow<'a, JsStr>),
+	/// JSON number parsed as an IEEE 754 `f64` (may be infinite for overflowed
+	/// literals such as `1e400`).
 	Num(f64),
+	/// Validated raw JSON array slice (`[...]`).
 	Array(&'a JsStr),
+	/// Validated raw JSON object slice (`{...}`).
 	Object(&'a JsStr),
 }
 
+/// Wraps a borrowed [`JsStr`] as an [`Item::Str`] without allocating.
 impl<'a> From<&'a JsStr> for Item<'a> {
-	/// Wrap text as borrowed `Item::Str`
+	/// Returns `Item::Str(Cow::Borrowed(s))`.
 	fn from(s: &'a JsStr) -> Self {
 		Self::Str(Cow::Borrowed(s))
 	}
 }
 
 impl<'a> Item<'a> {
-	/// Parses any JSON value, like JS `JSON.parse`.
+	/// Parses a single JSON value from `s`, matching JavaScript `JSON.parse`.
 	///
-	/// Returns `None` if `s` is not valid JSON.
+	/// Allows leading and trailing JSON whitespace (` `, `\t`, `\n`, `\r`).
+	/// Returns `None` if `s` has invalid JSON syntax or trailing tokens.
 	pub(crate) fn parse(s: &'a JsStr) -> Option<Self> {
 		let mut parser = JsonParser { rest: s };
 		parser.skip_whitespace();
@@ -138,7 +178,23 @@ impl<'a> Item<'a> {
 		parser.rest.is_empty().then_some(item)
 	}
 
-	/// JS `self[key]`; `None` if `self` is `null` (`TypeError`).
+	/// Looks up property `key` on `self`, matching JavaScript `self[key]`.
+	///
+	/// Returns `None` when `self` is [`Item::Null`] (JavaScript `TypeError`).
+	/// Otherwise checks own properties first, then falls back to inherited
+	/// prototype properties:
+	/// - [`Item::Object`]: own members (last duplicate key wins), then
+	///   `Object.prototype`.
+	/// - [`Item::Array`]: canonical array indices (`0..2^32 - 1`), `"length"`,
+	///   then `Array.prototype` and `Object.prototype`.
+	/// - [`Item::Str`]: UTF-16 code-unit indices, `"length"`, legacy aliases
+	///   `"trimLeft"` / `"trimRight"`, then `String.prototype` and
+	///   `Object.prototype`.
+	/// - [`Item::Bool`] / [`Item::Num`]: `Boolean.prototype` / `Number.prototype`
+	///   and `Object.prototype`.
+	///
+	/// Keys containing surrogates never match built-in prototype property names
+	/// and return `Some(Prop::Undefined)` when not an own property.
 	pub(crate) fn get(&self, key: &JsStr) -> Option<Prop<'_>> {
 		let (ctor, proto, methods): (&str, &str, &[&str]) = match self {
 			Self::Null => return None,
@@ -193,10 +249,14 @@ impl<'a> Item<'a> {
 		})
 	}
 
-	/// JavaScript `Number(item)`; `None` if it throws a `TypeError`.
+	/// Converts `self` to a number, matching JavaScript `Number(item)`.
 	///
-	/// Converting an object with an own `toString` key throws (see
-	/// [`push_string`](Self::push_string)), as does an array holding one.
+	/// Returns `None` if the conversion throws a `TypeError`:
+	/// - An object with an own `"toString"` key throws (see
+	///   [`push_string`](Self::push_string)).
+	/// - An array is first converted via `String(array)` and throws if any
+	///   element (at any depth) throws.
+	/// - Plain objects without an own `"toString"` key return `Some(f64::NAN)`.
 	pub(crate) fn to_number(&self) -> Option<f64> {
 		Some(match self {
 			Self::Null => 0.0,
@@ -214,13 +274,18 @@ impl<'a> Item<'a> {
 		})
 	}
 
-	/// JavaScript `String(item)`; `None` if it throws a `TypeError`, in which
-	/// case `out` may hold partial output.
+	/// Appends the JavaScript `String(item)` representation of `self` to `out`.
 	///
-	/// A parsed object with an own `toString` key holds a non-callable value
-	/// there, and its inherited `valueOf` returns the object itself, so the
-	/// conversion finds no primitive and throws. An array throws if any
-	/// element (at any depth) does.
+	/// Returns `None` if the conversion throws a `TypeError`. When `None` is
+	/// returned, `out` may already contain partial output from earlier elements.
+	///
+	/// # Why objects can throw
+	///
+	/// In a parsed JSON object, an own `"toString"` key always holds a
+	/// non-callable JSON value (not a function), and its inherited `valueOf`
+	/// returns the object itself. Because neither method yields a primitive,
+	/// JavaScript `ToPrimitive` throws a `TypeError`. Arrays are flattened via
+	/// `Array.prototype.join(",")` and throw if any element at any depth throws.
 	pub(crate) fn push_string(&self, out: &mut JsString) -> Option<()> {
 		match self {
 			Self::Str(s) => out.push_str(s),
@@ -234,7 +299,13 @@ impl<'a> Item<'a> {
 		Some(())
 	}
 
-	/// JavaScript `JSON.stringify(item)`.
+	/// Appends the normalized JavaScript `JSON.stringify(item)` representation
+	/// of `self` to `out`.
+	///
+	/// Non-finite numbers (`NaN`, `±Infinity`) serialize as `"null"`. Strings are
+	/// quoted with unpaired surrogates escaped as `\uXXXX`. Objects deduplicate
+	/// keys (keeping first position and last value) and place array-index keys
+	/// first in ascending numeric order.
 	pub(crate) fn push_json(&self, out: &mut JsString) {
 		match self {
 			Self::Str(s) => {
@@ -249,10 +320,28 @@ impl<'a> Item<'a> {
 		}
 	}
 
-	/// Appends `JSON.stringify` after JS `self[key] = value` (`None` = `undefined`).
+	/// Simulates strict-mode JavaScript `self[key] = value` (`None` means
+	/// `undefined`) and appends the resulting `JSON.stringify` output to `out`.
 	///
-	/// Returns `None` if the assignment throws (`TypeError` / `RangeError`), or
-	/// `Some(false)` if the output would exceed `limit` bytes.
+	/// Return value:
+	/// - `Some(true)`: assignment succeeded and the appended bytes fit within
+	///   `limit`.
+	/// - `Some(false)`: assignment succeeded, but the output exceeded (or would
+	///   exceed) `limit` bytes. Large array expansions are rejected before
+	///   allocating holes.
+	/// - `None`: the assignment threw a JavaScript error (`TypeError` for `null`
+	///   or non-`__proto__` keys on primitives; `RangeError` for an invalid
+	///   array `"length"`).
+	///
+	/// # JavaScript edge cases
+	///
+	/// - On [`Item::Array`]: writing past the end fills holes with `null`,
+	///   assigning `None` (`undefined`) writes `null`, setting `"length"` resizes
+	///   or truncates, and non-index keys are ignored by `JSON.stringify`.
+	/// - On [`Item::Bool`], [`Item::Num`], and [`Item::Str`]: assigning to
+	///   `"__proto__"` invokes `Object.prototype.__proto__`'s setter, which is a
+	///   no-op for string/`undefined` values instead of throwing, so `self` is
+	///   serialized unchanged.
 	pub(crate) fn push_set(
 		&self,
 		out: &mut JsString,
@@ -311,18 +400,26 @@ impl<'a> Item<'a> {
 	}
 }
 
-/// Result of JS `value[key]`.
+/// Result of a JavaScript property lookup (`value[key]`) returned by
+/// [`Item::get`].
 pub(crate) enum Prop<'a> {
+	/// Property does not exist (`undefined`).
 	Undefined,
+	/// Own data value (or `"length"` / string code unit).
 	Value(Item<'a>),
-	/// A built-in function, by its `name`.
+	/// Inherited built-in function or constructor, stored by its JS `name`.
 	Method(&'static str),
-	/// `__proto__`: its `JSON.stringify` representation.
+	/// Inherited `__proto__` object, stored as its `JSON.stringify` text
+	/// (`"{}"`, `"[]"`, `""""`, `"0"`, or `"false"`).
 	Proto(&'static str),
 }
 
 impl Prop<'_> {
-	/// JS `!!value`.
+	/// Returns the JavaScript truthiness (`!!value`) of this property.
+	///
+	/// `Undefined` and `Null` are `false`; numbers follow [`to_boolean`];
+	/// strings are truthy when non-empty; objects, arrays, methods, and
+	/// prototypes are always `true`.
 	pub(crate) fn is_truthy(&self) -> bool {
 		match self {
 			Self::Undefined | Self::Value(Item::Null) => false,
@@ -334,7 +431,14 @@ impl Prop<'_> {
 		}
 	}
 
-	/// JS `typeof v === 'object' ? JSON.stringify(v) : String(v ?? 'null')`.
+	/// Appends the CBS display form of this property to `out`.
+	///
+	/// Matches JavaScript
+	/// `typeof v === 'object' ? JSON.stringify(v) : String(v ?? 'null')`:
+	/// - [`Prop::Undefined`] and `Item::Null` emit `"null"`.
+	/// - Arrays, objects, and [`Prop::Proto`] emit their `JSON.stringify` text.
+	/// - Primitives emit their `String(v)` text.
+	/// - [`Prop::Method`] emits `"function <name>() { [native code] }"`.
 	pub(crate) fn push_display(&self, out: &mut JsString) {
 		match self {
 			Self::Undefined => out.push_str("null"),
@@ -350,25 +454,31 @@ impl Prop<'_> {
 	}
 }
 
-/// Parses a JSON array into typed items.
+/// Parses a JSON array string into a `Vec` of typed [`Item`] elements.
 ///
-/// Returns `None` if `s` is not a valid JSON array.
+/// Allows leading and trailing JSON whitespace. Returns `None` if `s` is not a
+/// valid JSON array (including valid non-array JSON values).
 pub(crate) fn parse(s: &JsStr) -> Option<Vec<Item<'_>>> {
 	JsonParser::parse(s, JsonParser::read_val)
 }
 
-/// Counts the elements of a valid JSON array without allocating items.
+/// Counts the elements of a valid JSON array without decoding or allocating
+/// [`Item`] values.
 ///
-/// Returns `None` if `s` is not a valid JSON array.
+/// Validates the full array syntax using [`JsonParser::skip_val`]. Returns
+/// `None` if `s` is not a valid JSON array.
 pub(crate) fn count_array(s: &JsStr) -> Option<usize> {
 	// `Vec<()>` never allocates
 	JsonParser::parse(s, JsonParser::skip_val).map(|items| items.len())
 }
 
-/// Appends the original's `makeArray` of `items`, returning `None` if it would
-/// exceed `limit` bytes.
+/// Appends a JSON array built from `items` to `out`, returning `None` if the
+/// appended bytes would exceed `limit`.
 ///
-/// Top-level strings get `::` replaced with a literal `\u003A\u003A`.
+/// Matches RisuAI's `makeArray` behavior: for top-level [`Item::Str`] elements,
+/// every `::` is replaced with the literal `\u003A\u003A` before JSON-quoting
+/// so serialized values do not collide with CBS argument separators. Non-string
+/// items are serialized via [`Item::push_json`].
 pub(crate) fn push_items<'s, 'a: 's>(
 	out: &mut JsString,
 	items: impl IntoIterator<Item = &'s Item<'a>>,
@@ -396,8 +506,8 @@ pub(crate) fn push_items<'s, 'a: 's>(
 	writer.push(b"]")
 }
 
-/// Appends `items` as a JSON array of strings, returning `None` if it would
-/// exceed `limit` bytes.
+/// Appends `items` to `out` as a JSON array of quoted strings (`["..."]`),
+/// returning `None` if the appended bytes would exceed `limit`.
 pub(crate) fn push_array<'s>(
 	out: &mut JsString,
 	items: impl IntoIterator<Item = &'s JsStr>,
@@ -414,10 +524,14 @@ pub(crate) fn push_array<'s>(
 	writer.push(b"]")
 }
 
-/// Appends `JSON.stringify` of an object built by assigning `pairs` in order,
-/// returning `None` if it would exceed `limit` bytes.
+/// Appends the normalized `JSON.stringify` output of an object built by
+/// assigning string `pairs` (`key`, `value`) in order to `{}`.
 ///
-/// `__proto__` is skipped, since assigning a string to it is a no-op.
+/// Returns `None` if the appended bytes would exceed `limit`. Duplicate keys
+/// keep their first-seen position and last value, and array-index keys are
+/// sorted first in ascending numeric order. Entries with key `"__proto__"` are
+/// skipped because assigning a string to inherited `__proto__` is a no-op in
+/// JavaScript.
 pub(crate) fn push_object<'s>(
 	out: &mut JsString,
 	pairs: impl IntoIterator<Item = (&'s JsStr, &'s JsStr)>,
@@ -447,31 +561,39 @@ pub(crate) fn push_object<'s>(
 	Some(())
 }
 
-/// Open object in output: tracks keys for reorder
+/// Tracks an open JSON object being written into an output buffer so its keys
+/// can be deduplicated and reordered on [`Object::close`] when needed.
 struct Object {
+	/// Byte offset of the opening `{` in the output buffer.
 	start: usize,
+	/// `true` if any recorded key is a canonical JavaScript array index.
 	indexed: bool,
+	/// `(key_start, colon_offset)` byte positions in the output buffer for each
+	/// written member, where `&out[key_start..colon_offset]` is the quoted key.
 	members: Vec<(usize, usize)>,
 }
 
 impl Object {
-	/// Empty object; body starts after `{` at `start`
+	/// Creates a tracker for an object whose opening `{` is written at `start`.
 	fn new(start: usize) -> Self {
 		Self { start, indexed: false, members: Vec::new() }
 	}
 
-	/// Quoted key -> JS array index, if valid
+	/// Parses a quoted JSON key (`"..."`) as a canonical JavaScript array index,
+	/// returning `None` if it is not a valid index.
 	fn index(key: &JsStr) -> Option<u32> {
 		array_index(&key[1..key.len() - 1])
 	}
 
-	/// Record key at `at`; colon at end
+	/// Records a quoted key already written at `out[at..out.len()]` (immediately
+	/// before the `:` separator).
 	fn push_key(&mut self, out: &JsStr, at: usize) {
 		self.indexed |= Self::index(&out[at..]).is_some();
 		self.members.push((at, out.len()));
 	}
 
-	/// Write `,"name":` and record it
+	/// Writes `,` (if not the first member), quotes `name`, records its position,
+	/// and writes `:`.
 	fn push_name(&mut self, out: &mut JsString, name: &JsStr) {
 		if !self.members.is_empty() {
 			out.push_str(",");
@@ -482,7 +604,11 @@ impl Object {
 		out.push_str(":");
 	}
 
-	/// `true` if keys may repeat (or > 16)
+	/// Returns `true` if the object has duplicate keys or more than 16 members.
+	///
+	/// Uses an `O(n^2)` pairwise check for `<= 16` members to avoid hash-map
+	/// allocation in the common case, and assumes duplicates may exist above 16
+	/// members so [`close`](Self::close) uses an `O(n)` [`FxHashMap`] pass.
 	fn may_repeat(&self, out: &JsStr) -> bool {
 		let key = |&(key, colon): &(usize, usize)| &out[key..colon];
 		// skip `O(n^2)` scan above 16 keys
@@ -492,7 +618,14 @@ impl Object {
 			})
 	}
 
-	/// Write `}`; dedupe keys, index keys first
+	/// Closes the object with `}`, normalizing key uniqueness and order to match
+	/// JavaScript `JSON.stringify` (`OrdinaryOwnPropertyKeys`).
+	///
+	/// - **Fast path**: When there are no array-index keys and no duplicates,
+	///   simply appends `}` without rewriting.
+	/// - **Rewrite path**: Splits off the body after `{`, deduplicates keys
+	///   (keeping first-seen position and last value), stably sorts array-index
+	///   keys first in ascending numeric order, and writes the normalized members.
 	fn close(self, out: &mut JsString) {
 		// already in `JSON.stringify` order
 		if !self.indexed && !self.may_repeat(out) {
@@ -530,20 +663,27 @@ impl Object {
 	}
 }
 
-/// Output writer that fails past byte `limit`
+/// Bounded JSON output writer that rejects writes exceeding a byte budget.
 struct JsonWriter<'a> {
+	/// Target buffer receiving JSON bytes.
 	out: &'a mut JsString,
+	/// Maximum allowed total byte length of `out` (`initial_len + budget`).
 	limit: usize,
 }
 
 impl<'a> JsonWriter<'a> {
-	/// Writer allowing `limit` more bytes
+	/// Creates a writer that allows at most `limit` additional bytes to be
+	/// appended to `out`.
 	fn new(out: &'a mut JsString, limit: usize) -> Self {
 		let limit = out.len().saturating_add(limit);
 		Self { out, limit }
 	}
 
-	/// Append bytes; `None` if over limit
+	/// Appends raw CESU-8 bytes to `out`, returning `None` if `out.len()` would
+	/// exceed `self.limit`.
+	///
+	/// Caps `Vec` capacity growth at `self.limit` so bounded writes cannot
+	/// trigger large over-allocations.
 	#[inline]
 	fn push(&mut self, bytes: &[u8]) -> Option<()> {
 		let need = self.out.len() + bytes.len();
@@ -560,7 +700,17 @@ impl<'a> JsonWriter<'a> {
 		Some(())
 	}
 
-	/// Append `JSON.stringify` quoted string; `None` if over limit
+	/// Appends `s` as a JSON-quoted string matching ECMAScript `QuoteJSONString`,
+	/// returning `None` if the output would exceed `self.limit`.
+	///
+	/// Escapes `"`, `\`, control characters (`0x00..=0x1F`, using short escapes
+	/// `\b`, `\f`, `\n`, `\r`, `\t` where defined and `\u00XX` otherwise),
+	/// and unpaired surrogates (`\uDXXX`). Valid surrogate pairs (supplementary
+	/// characters) and non-surrogate characters starting with `0xED`
+	/// (`U+D000..=U+D7FF`) are copied unchanged.
+	///
+	/// Uses [`scan_quoted`] for a fast path that copies plain strings in one
+	/// slice when no byte needs escaping.
 	fn push_quoted(&mut self, s: &JsStr) -> Option<()> {
 		let bytes = s.as_bytes();
 		let first = scan_quoted(bytes);
@@ -631,14 +781,18 @@ impl<'a> JsonWriter<'a> {
 	}
 }
 
-/// Byte cursor over JSON text
+/// Lightweight cursor over CESU-8 JSON text.
 #[derive(Clone, Copy)]
 struct JsonParser<'a> {
+	/// Unparsed suffix of the input string.
 	rest: &'a JsStr,
 }
 
 impl<'a> JsonParser<'a> {
-	/// Parse JSON array; `item` reads each element
+	/// Parses a top-level JSON array from `s`, invoking `item` for each element.
+	///
+	/// Allows surrounding JSON whitespace and returns `None` if the input is not
+	/// a valid JSON array or has trailing non-whitespace bytes.
 	fn parse<T>(
 		s: &'a JsStr,
 		mut item: impl FnMut(&mut Self) -> Option<T>,
@@ -664,7 +818,14 @@ impl<'a> JsonParser<'a> {
 		parser.rest.is_empty().then_some(items)
 	}
 
-	/// Own member `key` of a valid JSON object; last duplicate wins
+	/// Scans a validated JSON object for own member `key`.
+	///
+	/// Scans the entire object so that when duplicate keys exist, the last
+	/// matching value wins (matching JavaScript `JSON.parse`).
+	///
+	/// # Preconditions
+	///
+	/// `self.rest` must start with a syntactically valid JSON object (`{...}`).
 	fn read_member(&mut self, key: &JsStr) -> Option<Item<'a>> {
 		self.skip(1); // `{`
 		self.skip_whitespace();
@@ -686,7 +847,15 @@ impl<'a> JsonParser<'a> {
 		found
 	}
 
-	/// Element `index` of a valid JSON array
+	/// Returns element `index` of a validated JSON array, or `None` if `index`
+	/// is out of bounds.
+	///
+	/// Skips preceding elements with [`skip_val`](Self::skip_val) without
+	/// decoding them.
+	///
+	/// # Preconditions
+	///
+	/// `self.rest` must start with a syntactically valid JSON array (`[...]`).
 	fn read_element(&mut self, index: usize) -> Option<Item<'a>> {
 		self.skip(1); // `[`
 		self.skip_whitespace();
@@ -704,7 +873,13 @@ impl<'a> JsonParser<'a> {
 		Some(self.read_val().expect("valid value"))
 	}
 
-	/// Re-emit 1 value = JS `JSON.stringify(JSON.parse(s))`
+	/// Parses one JSON value from `self.rest` and appends its normalized
+	/// `JSON.stringify` output to `out`.
+	///
+	/// Returns `None` on invalid JSON syntax (leaving partial output in `out`).
+	/// Uses an explicit container stack (`None` for arrays, `Some(Object)` for
+	/// objects) so arbitrarily deep nesting is stack-safe. Short canonical
+	/// integers (`<= 15` digits) are copied directly via [`read_int`](Self::read_int).
 	fn stringify(&mut self, out: &mut JsString) -> Option<()> {
 		// `None` for arrays, `Some` for objects
 		let mut stack: Vec<Option<Object>> = Vec::new();
@@ -770,6 +945,14 @@ impl<'a> JsonParser<'a> {
 		}
 	}
 
+	/// Parses one JSON value from `self.rest` and appends its JavaScript
+	/// `String(value)` representation to `out`.
+	///
+	/// Returns `None` on invalid JSON syntax or if any encountered object has an
+	/// own `"toString"` key (which throws a `TypeError` in JavaScript). Uses a
+	/// `depth` counter instead of recursion to flatten nested arrays via
+	/// `Array.prototype.join(",")`: `null` prints as `""` inside an array
+	/// (`depth > 0`) and as `"null"` at top level (`depth == 0`).
 	fn stringify_js(&mut self, out: &mut JsString) -> Option<()> {
 		// `Array.toString` flattens via `join(",")`
 		let mut depth = 0usize;
@@ -819,7 +1002,10 @@ impl<'a> JsonParser<'a> {
 		}
 	}
 
-	/// Copy `"key":`, record key in `obj`
+	/// Parses one object key and its following `:`, appends the normalized
+	/// `"key":` text to `out`, and registers the key in `obj`.
+	///
+	/// Returns `None` if the next token is not a valid JSON string followed by `:`.
 	fn stringify_key(&mut self, obj: &mut Object, out: &mut JsString) -> Option<()> {
 		self.skip_whitespace();
 		(self.peek() == Some(b'"')).then_some(())?;
@@ -832,13 +1018,27 @@ impl<'a> JsonParser<'a> {
 		Some(())
 	}
 
-	/// Copy string with `JSON.stringify` escapes
+	/// Parses a JSON string literal and re-emits it to `out` with canonical
+	/// `JSON.stringify` escaping.
 	fn stringify_str(&mut self, out: &mut JsString) -> Option<()> {
 		let s = self.read_str()?;
 		JsonWriter::new(out, usize::MAX).push_quoted(&s)
 	}
 
-	/// Re-emit valid JSON object after `object[key] = value` (`None` = `undefined`)
+	/// Re-serializes a validated JSON object to `out` after simulating
+	/// `object[key] = value` (`None` means `undefined`).
+	///
+	/// - If `value` is `None`, existing members named `key` are omitted (because
+	///   `JSON.stringify` omits `undefined` properties).
+	/// - If `value` is `Some`, appends the new string value for `key` (and
+	///   [`Object::close`] preserves the first-seen key position when updating an
+	///   existing key).
+	/// - Assigning a string to `"__proto__"` when the object has no own
+	///   `"__proto__"` key is ignored as a no-op, matching JavaScript.
+	///
+	/// # Preconditions
+	///
+	/// `self.rest` must start with a syntactically valid JSON object (`{...}`).
 	fn stringify_assigned(
 		&mut self,
 		out: &mut JsString,
@@ -880,7 +1080,12 @@ impl<'a> JsonParser<'a> {
 		members.close(out);
 	}
 
-	/// Read 1 value; arrays, objects stay raw
+	/// Reads one JSON value from `self.rest` into an [`Item`].
+	///
+	/// Arrays and objects are validated with [`skip_val`](Self::skip_val) and
+	/// returned as raw slices without decoding their contents. Short canonical
+	/// integers (`<= 15` digits) are parsed directly without calling `str::parse`.
+	/// Returns `None` on invalid JSON syntax.
 	fn read_val(&mut self) -> Option<Item<'a>> {
 		Some(match self.peek()? {
 			b'"' => Item::Str(self.read_str()?),
@@ -908,13 +1113,19 @@ impl<'a> JsonParser<'a> {
 		})
 	}
 
-	/// Eat `lit` and return it
+	/// Consumes exact literal `lit` from the start of `self.rest` and returns it,
+	/// or `None` if `self.rest` does not begin with `lit`.
 	fn read_lit(&mut self, lit: &'static str) -> Option<&'static str> {
 		self.rest = self.rest.strip_prefix(lit)?;
 		Some(lit)
 	}
 
-	/// Read string; borrow if no escapes
+	/// Parses a JSON string literal starting with `"` from `self.rest`.
+	///
+	/// Returns `Cow::Borrowed` directly into `self.rest` when the string contains
+	/// no backslash escapes; otherwise unescapes into a newly allocated
+	/// [`JsString`]. Returns `None` if the string is unterminated, contains an
+	/// unescaped control byte (`0x00..=0x1F`), or contains an invalid escape.
 	fn read_str(&mut self) -> Option<Cow<'a, JsStr>> {
 		let s = self.rest;
 		let bytes = s.as_bytes();
@@ -933,13 +1144,16 @@ impl<'a> JsonParser<'a> {
 		}
 	}
 
-	/// Read string, unescaped, into `out`
+	/// Parses a JSON string literal starting with `"` from `self.rest` and
+	/// appends its unescaped contents directly to `out`.
 	fn read_str_into(&mut self, out: &mut JsString) -> Option<()> {
 		let at = 1 + scan_str(&self.rest.as_bytes()[1..]); // skip `"`
 		self.read_str_tail(at, out)
 	}
 
-	/// Unescape rest of string from `at`
+	/// Finishes parsing a JSON string literal whose first special byte (`"`,
+	/// `\`, or control byte) is at byte offset `at`, appending unescaped text
+	/// to `out` and advancing `self.rest` past the closing `"`.
 	fn read_str_tail(&mut self, mut at: usize, out: &mut JsString) -> Option<()> {
 		let s = self.rest;
 		let bytes = s.as_bytes();
@@ -964,7 +1178,15 @@ impl<'a> JsonParser<'a> {
 		}
 	}
 
-	/// Read short canonical int (<= 15 digits)
+	/// Fast-path parser for short canonical JSON integers (`<= 15` digits).
+	///
+	/// Accepts `"0"` or an optional `'-'` followed by `1..=15` digits with no
+	/// leading zero and no following `.`, `e`, or `E`. Rejects `"-0"` because
+	/// `JSON.stringify(-0)` is `"0"`. Every accepted value fits exactly in an
+	/// IEEE 754 `f64` and is already in canonical `JSON.stringify` form.
+	///
+	/// Returns `None` without advancing `self.rest` if the number does not match
+	/// this fast path.
 	fn read_int(&mut self) -> Option<&'a JsStr> {
 		let bytes = self.rest.as_bytes();
 		let sign = usize::from(bytes.first() == Some(&b'-'));
@@ -982,7 +1204,10 @@ impl<'a> JsonParser<'a> {
 		Some(int)
 	}
 
-	/// Read JSON number -> f64
+	/// Validates and parses a JSON number token from `self.rest` into an `f64`.
+	///
+	/// Overflowing literals (such as `1e400`) parse to `±f64::INFINITY`. Returns
+	/// `None` if `self.rest` does not begin with a valid JSON number.
 	fn read_num(&mut self) -> Option<f64> {
 		let s = self.rest;
 		self.skip_num()?;
@@ -990,13 +1215,14 @@ impl<'a> JsonParser<'a> {
 		Some(text.as_str().and_then(|s| s.parse().ok()).expect("JSON number"))
 	}
 
-	/// Next byte, not consumed
+	/// Returns the next byte in `self.rest` without advancing the cursor.
 	#[inline(always)]
 	fn peek(&self) -> Option<u8> {
 		self.rest.as_bytes().first().copied()
 	}
 
-	/// 4 hex digits at `at` -> unit
+	/// Parses 4 ASCII hexadecimal digits starting at byte offset `at` in
+	/// `self.rest` into a `u16` UTF-16 code unit, or `None` if invalid or short.
 	fn peek_hex(&self, at: usize) -> Option<u16> {
 		let digits = self.rest.as_bytes().get(at..at + 4)?;
 		digits
@@ -1004,7 +1230,12 @@ impl<'a> JsonParser<'a> {
 			.try_fold(0, |unit, &b| Some(unit << 4 | (b as char).to_digit(16)? as u16))
 	}
 
-	/// Escape at `at` -> (unit, byte len)
+	/// Decodes a JSON string escape sequence starting with `\` at byte offset
+	/// `at` in `self.rest`.
+	///
+	/// Returns `Some((unit, byte_len))`, where `byte_len` is `2` for single-letter
+	/// escapes (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`) and `6`
+	/// for `\uXXXX`. Returns `None` for any invalid or truncated escape.
 	#[inline(always)]
 	fn peek_escape(&self, at: usize) -> Option<(u16, usize)> {
 		Some(match *self.rest.as_bytes().get(at + 1)? {
@@ -1021,7 +1252,8 @@ impl<'a> JsonParser<'a> {
 		})
 	}
 
-	/// Eat `b` if next; `true` if eaten
+	/// Consumes ASCII byte `b` if it is next in `self.rest`, returning `true`
+	/// if consumed.
 	#[inline(always)]
 	fn advance(&mut self, b: u8) -> bool {
 		let hit = self.peek() == Some(b);
@@ -1029,13 +1261,18 @@ impl<'a> JsonParser<'a> {
 		hit
 	}
 
-	/// Drop `len` bytes
+	/// Advances `self.rest` forward by `len` bytes (must lie on a code-unit
+	/// boundary).
 	#[inline(always)]
 	fn skip(&mut self, len: usize) {
 		self.rest = &self.rest[len..];
 	}
 
-	/// Skip JSON whitespace
+	/// Advances past any leading RFC 8259 JSON whitespace (` `, `\t`, `\n`,
+	/// `\r`).
+	///
+	/// Other JavaScript whitespace characters (such as `\u{000B}` or `\u{00A0}`)
+	/// are not valid JSON whitespace and are not skipped.
 	#[inline(always)]
 	fn skip_whitespace(&mut self) {
 		let bytes = self.rest.as_bytes();
@@ -1049,14 +1286,16 @@ impl<'a> JsonParser<'a> {
 		self.skip(len);
 	}
 
-	/// Skip digits; `true` if any
+	/// Advances past one or more ASCII decimal digits, returning `true` if at
+	/// least one digit was consumed.
 	fn skip_digits(&mut self) -> bool {
 		let len = self.rest.as_bytes().iter().take_while(|b| b.is_ascii_digit()).count();
 		self.skip(len);
 		len > 0
 	}
 
-	/// Skip `"key":`
+	/// Validates and skips an object member prefix (`"key":` with optional
+	/// surrounding JSON whitespace).
 	fn skip_key(&mut self) -> Option<()> {
 		self.skip_whitespace();
 		(self.peek() == Some(b'"')).then_some(())?;
@@ -1065,7 +1304,11 @@ impl<'a> JsonParser<'a> {
 		self.advance(b':').then_some(())
 	}
 
-	/// Skip 1 value; check syntax
+	/// Validates and advances past one complete JSON value in `self.rest`.
+	///
+	/// Uses an explicit container stack (`false` for arrays, `true` for objects)
+	/// instead of recursion so deeply nested values never overflow the stack.
+	/// Returns `None` on any JSON syntax error.
 	fn skip_val(&mut self) -> Option<()> {
 		// `false` for arrays, `true` for objects
 		let mut stack: Vec<bool> = Vec::new();
@@ -1118,7 +1361,10 @@ impl<'a> JsonParser<'a> {
 		}
 	}
 
-	/// Skip string; check escapes
+	/// Validates and advances past a JSON string literal starting with `"`.
+	///
+	/// Uses [`scan_str`] to skip plain runs and validates all escape sequences
+	/// and absence of unescaped control bytes (`0x00..=0x1F`).
 	fn skip_str(&mut self) -> Option<()> {
 		let bytes = self.rest.as_bytes();
 		let mut at = 1; // skip `"`
@@ -1135,7 +1381,9 @@ impl<'a> JsonParser<'a> {
 		}
 	}
 
-	/// Skip number in JSON syntax
+	/// Validates and advances past a JSON number according to RFC 8259 grammar:
+	/// optional `-`, integer part without leading zeros, optional `.digits`, and
+	/// optional `[e|E][+|-]digits`.
 	fn skip_num(&mut self) -> Option<()> {
 		self.advance(b'-');
 		// JSON forbids leading `0` before digits
@@ -1153,7 +1401,11 @@ impl<'a> JsonParser<'a> {
 	}
 }
 
-/// JS array index of `key` (`"0"`, `"12"`; not `"01"`), if valid
+/// Parses `key` as a canonical JavaScript array index (`0..=2^32 - 2`).
+///
+/// Matches ECMAScript's array index definition: `"0"` or ASCII digits with no
+/// leading zero whose numeric value is strictly less than `u32::MAX`
+/// (`4294967295` is not an array index).
 fn array_index(key: &JsStr) -> Option<u32> {
 	key.as_str()
 		.filter(|s| *s == "0" || !s.starts_with('0'))
@@ -1163,25 +1415,37 @@ fn array_index(key: &JsStr) -> Option<u32> {
 		.filter(|&i| i < u32::MAX)
 }
 
-/// Unit -> `\uXXXX` bytes
+/// Formats a UTF-16 code unit as a 6-byte lowercase JSON Unicode escape
+/// (`\uXXXX`).
 fn hex_escape(unit: u16) -> [u8; 6] {
 	let hex = |shift: u16| b"0123456789abcdef"[usize::from(unit >> shift & 0xF)];
 	[b'\\', b'u', hex(12), hex(8), hex(4), hex(0)]
 }
 
-/// Bytes before `"`, `\` or control byte
+/// Returns the byte offset of the first byte in `bytes` that ends a plain
+/// JSON input string run (`"`, `\`, or a control byte `< 0x20`), or
+/// `bytes.len()` if none is found.
 #[inline(always)]
 fn scan_str(bytes: &[u8]) -> usize {
 	scan_plain::<false>(bytes)
 }
 
-/// Like `scan_str`, also stops at surrogate
+/// Like [`scan_str`], but also stops at byte `0xED` (the CESU-8 lead byte of
+/// `U+D000..=U+DFFF`, which includes all surrogates) so
+/// [`JsonWriter::push_quoted`] can escape unpaired surrogates.
 #[inline(always)]
 fn scan_quoted(bytes: &[u8]) -> usize {
 	scan_plain::<true>(bytes)
 }
 
-/// SWAR scan -> index of 1st special byte
+/// Scans `bytes` in 8-byte SWAR words and returns the offset of the first
+/// special byte (`< 0x20`, `"`, `\`, and `0xED` when `SURRO` is `true`), or
+/// `bytes.len()` if none is found.
+///
+/// Uses a branchless const bitmask (`0u64.wrapping_sub(u64::from(SURRO))`) to
+/// enable or disable `0xED` detection at compile time. In little-endian layout,
+/// `m.trailing_zeros() >> 3` directly yields the byte lane index of the first
+/// match.
 #[inline(always)]
 fn scan_plain<const SURRO: bool>(bytes: &[u8]) -> usize {
 	let mut i = 0;
@@ -1206,17 +1470,31 @@ fn scan_plain<const SURRO: bool>(bytes: &[u8]) -> usize {
 	bytes.len()
 }
 
+/// Returns `true` if a validated raw JSON object (`{...}`) defines an own
+/// `"toString"` property.
+///
+/// Used by [`Item::push_string`], [`Item::to_number`], and
+/// [`JsonParser::stringify_js`] to detect JavaScript `TypeError` during
+/// primitive conversion.
 fn has_own_to_string(raw: &JsStr) -> bool {
 	JsonParser { rest: raw }.read_member(JsStr::lit("toString")).is_some()
 }
 
-/// SWAR: high bit set per zero byte
+/// SWAR helper that sets bit 7 (`0x80`) of each byte lane in `x` that equals
+/// `0x00`, and clears all other bits.
+///
+/// Subtracting `0x01` from a `0x00` byte borrows into bit 7 while `!x` ensures
+/// the original byte did not already have bit 7 set.
 #[inline(always)]
 const fn has_zero(x: u64) -> u64 {
 	x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
 }
 
-/// SWAR: high bit set per byte < 0x20
+/// SWAR helper that sets bit 7 (`0x80`) of each byte lane in `w` whose value is
+/// strictly less than `0x20`, and clears all other bits.
+///
+/// Subtracting `0x20` sets bit 7 via borrow for `0x00..=0x1F`, leaves bit 7
+/// clear for `0x20..=0x7F`, and `!w` clears bit 7 for `0x80..=0xFF`.
 #[inline(always)]
 const fn has_lt_0x20(w: u64) -> u64 {
 	// SWAR: high bit set if byte < 0x20
@@ -1227,22 +1505,26 @@ const fn has_lt_0x20(w: u64) -> u64 {
 mod tests {
 	use super::*;
 
-	/// Nesting depth for the stack-safety test; shallower under Miri.
+	/// Container nesting depth used by [`deep_nesting_is_stack_safe`] (reduced
+	/// under Miri).
 	const DEEP: usize = if cfg!(miri) { 1_000 } else { 100_000 };
 
-	/// Longest exhaustive [`JSON_SYNTAX`] string; shorter under Miri.
+	/// Maximum string length for the exhaustive [`JSON_SYNTAX`] sweep (reduced
+	/// under Miri).
 	const SHORT_LEN: usize = if cfg!(miri) { 2 } else { 3 };
 
-	/// Random-test iterations; fewer under Miri.
+	/// Iteration count for randomized tests (reduced under Miri).
 	const ITERATIONS: usize = if cfg!(miri) { 30 } else { 3_000 };
 
-	/// JSON-syntax characters for the exhaustive short-input test.
+	/// Alphabet of JSON syntax characters used by [`short_texts`] for exhaustive
+	/// short-input testing.
 	const JSON_SYNTAX: &[char] = &[
 		'0', '1', '-', '+', '.', 'e', '[', ']', '{', '}', ',', ':', '"', '\\', 'u', 'n',
 		' ', '\t',
 	];
 
-	/// `JSON.stringify(JSON.parse(text))`, or `None` for a `SyntaxError` (Node 26).
+	/// Node 26 test vectors for `JSON.stringify(JSON.parse(text))`, or `None`
+	/// when `JSON.parse` throws a `SyntaxError`.
 	const STRINGIFY: &[(&str, Option<&str>)] = &[
 		("null", Some("null")),
 		("true", Some("true")),
@@ -1349,8 +1631,8 @@ mod tests {
 		("truee", None),
 	];
 
-	/// `String(value)` and `Number(value)` of `JSON.parse(text)`, or `None` for a
-	/// `TypeError` (Node 26).
+	/// Node 26 test vectors mapping `(json_text, String(v), Number(v))`, with
+	/// `None` when the conversion throws a `TypeError`.
 	const CONVERT: &[(&str, Option<&str>, Option<&str>)] = &[
 		("null", Some("null"), Some("0")),
 		("true", Some("true"), Some("1")),
@@ -1387,9 +1669,9 @@ mod tests {
 		("[{\"valueOf\":1}]", Some("[object Object]"), Some("NaN")),
 	];
 
-	/// `JSON.parse(text)[key]` shown as
-	/// `typeof v === 'object' ? JSON.stringify(v) : String(v ?? 'null')` with
-	/// `!!v`, or `None` for a `TypeError` (Node 26).
+	/// Node 26 test vectors for `JSON.parse(text)[key]`, pairing its CBS display
+	/// form (`typeof v === 'object' ? JSON.stringify(v) : String(v ?? 'null')`)
+	/// with `!!v`, or `None` when property access throws a `TypeError`.
 	const GET: &[GetCase] = &[
 		("null", "0", None),
 		("null", "1", None),
@@ -1867,8 +2149,9 @@ mod tests {
 		("{\"t\":true,\"f\":false,\"o\":{\"x\":[1]}}", "foo", Some(("null", false))),
 	];
 
-	/// `JSON.stringify` after strict-mode `value[key] = v` on `JSON.parse(text)`
-	/// (`None` value = `undefined`), or `None` for a thrown error (Node 26).
+	/// Node 26 test vectors for `JSON.stringify` after strict-mode
+	/// `value[key] = v` on `JSON.parse(text)` (`None` input = `undefined`), or
+	/// `None` when the assignment throws an error.
 	const SET: &[(&str, &str, Option<&str>, Option<&str>)] = &[
 		("null", "0", None, None),
 		("null", "0", Some("x"), None),
@@ -2188,7 +2471,7 @@ mod tests {
 		),
 	];
 
-	/// `JSON.stringify(strings)` (Node 26).
+	/// Node 26 test vectors for [`push_array`] (`JSON.stringify(strings)`).
 	const PUSH_ARRAY: &[(&[&str], &str)] = &[
 		(&[], "[]"),
 		(&["a", "b"], "[\"a\",\"b\"]"),
@@ -2197,7 +2480,8 @@ mod tests {
 		(&["::", "a::b"], "[\"::\",\"a::b\"]"),
 	];
 
-	/// `JSON.stringify` of `{}` after `o[key] = value` for each pair (Node 26).
+	/// Node 26 test vectors for [`push_object`] (`JSON.stringify` of `{}` after
+	/// assigning each `(key, value)` pair in sequence).
 	const PUSH_OBJECT: &[(&[&str], &str)] = &[
 		(&[], "{}"),
 		(&["a", "1"], "{\"a\":\"1\"}"),
@@ -2223,9 +2507,9 @@ mod tests {
 		),
 	];
 
-	/// Every string of up to 3 [`SYNTAX`] characters that `JSON.parse`
-	/// accepts, with `JSON.stringify` of the result (Node 26); all 6175
-	/// others throw a `SyntaxError`.
+	/// Complete list of strings of length `0..=3` over [`JSON_SYNTAX`] accepted
+	/// by Node 26 `JSON.parse`, paired with their `JSON.stringify` output; every
+	/// other combination throws a `SyntaxError`.
 	const SHORT_ACCEPTED: &[(&str, &str)] = &[
 		("0", "0"),
 		("1", "1"),
@@ -2333,17 +2617,19 @@ mod tests {
 		("\t\t1", "1"),
 	];
 
-	/// `(text, key, Some((shown, truthy)) or None for a TypeError)`
+	/// Single entry in [`GET`]: `(json_text, key, Some((display, truthy)) | None)`.
 	type GetCase = (&'static str, &'static str, Option<(&'static str, bool)>);
 
-	/// Seeded xorshift64 generator; a fixed seed keeps failures reproducible.
+	/// Deterministic `xorshift64` pseudo-random generator for reproducible tests.
 	struct Rng(u64);
 
 	impl Rng {
+		/// Creates a generator initialized with a fixed non-zero seed.
 		fn new() -> Self {
 			Self(0x9E37_79B9_7F4A_7C15)
 		}
 
+		/// Advances the `xorshift64` state and returns the next 64-bit value.
 		fn next(&mut self) -> u64 {
 			self.0 ^= self.0 << 13;
 			self.0 ^= self.0 >> 7;
@@ -2351,10 +2637,13 @@ mod tests {
 			self.0
 		}
 
+		/// Picks one element uniformly at random from `items`.
 		fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
 			items[self.below(items.len())]
 		}
 
+		/// Generates a random valid JSON document up to nesting depth 4, mixing
+		/// edge-case numbers, keys, escapes, surrogates, and whitespace.
 		fn json(&mut self, depth: usize) -> String {
 			const WS: &[&str] = &["", "", "", " ", "\n", "\t", "\r\n"];
 			const NUMS: &[&str] = &[
@@ -2441,6 +2730,8 @@ mod tests {
 			}
 		}
 
+		/// Corrupts `text` by deleting one character, inserting a syntax character,
+		/// or truncating at a random position.
 		fn mutate(&mut self, text: &str) -> String {
 			let chars: Vec<char> = text.chars().collect();
 			let at = self.below(chars.len() + 1);
@@ -2457,27 +2748,33 @@ mod tests {
 			}
 		}
 
+		/// Returns a pseudo-random integer in `0..n`.
 		fn below(&mut self, n: usize) -> usize {
 			(self.next() >> 8) as usize % n
 		}
 	}
 
+	/// Serializes `item` into a new [`JsString`] using [`Item::push_json`].
 	fn json_of(item: &Item<'_>) -> JsString {
 		let mut out = JsString::new();
 		item.push_json(&mut out);
 		out
 	}
 
+	/// Parses `text` with [`Item::parse`] and re-serializes it with [`json_of`].
 	fn stringify(text: &JsStr) -> Option<JsString> {
 		Item::parse(text).map(|item| json_of(&item))
 	}
 
+	/// Asserts that `fits(limit)` is `true` if and only if `limit >= len`,
+	/// checking every byte limit from `0` through `len + 1`.
 	fn assert_limit(len: usize, fits: impl Fn(usize) -> bool, what: &str) {
 		for limit in 0..=len + 1 {
 			assert_eq!(fits(limit), limit >= len, "{what} with limit {limit} (len {len})");
 		}
 	}
 
+	/// Generates all strings of length `0..=max_len` over [`JSON_SYNTAX`].
 	fn short_texts(max_len: usize) -> Vec<String> {
 		let mut texts = vec![String::new()];
 		let mut frontier = texts.clone();
@@ -2491,6 +2788,12 @@ mod tests {
 		texts
 	}
 
+	/// Simple UTF-16 reference implementation of ECMAScript `QuoteJSONString`.
+	///
+	/// Uses short escapes for `\b`, `\f`, `\n`, `\r`, `\t`, `\"`, and `\\`,
+	/// keeps valid surrogate pairs unchanged, escapes other control units
+	/// (`< 0x20`) and unpaired surrogates as `\uXXXX`, and copies all other
+	/// code units as-is.
 	fn quote_ref(units: &[u16]) -> Vec<u16> {
 		let mut out = vec![u16::from(b'"')];
 		let mut i = 0;
@@ -2524,6 +2827,9 @@ mod tests {
 		out
 	}
 
+	/// Verifies [`Item::parse`] and [`Item::push_json`] against Node 26
+	/// [`STRINGIFY`] vectors, covering number formatting, escapes, surrogates,
+	/// object key ordering/deduplication, and syntax errors.
 	#[test]
 	fn stringify_matches_node() {
 		for &(text, expected) in STRINGIFY {
@@ -2532,6 +2838,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`Item::push_string`] and [`Item::to_number`] against Node 26
+	/// [`CONVERT`] vectors, including own-`"toString"` `TypeError` cases directly
+	/// and inside nested arrays.
 	#[test]
 	fn conversions_match_node() {
 		for &(text, string, number) in CONVERT {
@@ -2549,6 +2858,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`Item::get`], [`Prop::push_display`], and [`Prop::is_truthy`]
+	/// against Node 26 [`GET`] vectors, plus lone-surrogate keys that cannot
+	/// match any prototype method.
 	#[test]
 	fn get_matches_node() {
 		for &(text, key, expected) in GET {
@@ -2569,6 +2881,9 @@ mod tests {
 		assert!(matches!(array.get(&key), Some(Prop::Undefined)));
 	}
 
+	/// Verifies [`Item::push_set`] against Node 26 [`SET`] vectors across
+	/// `null`, primitives (including `__proto__` no-ops), arrays (indices, holes,
+	/// and `length`), and objects (including own and inherited `__proto__`).
 	#[test]
 	fn push_set_matches_node() {
 		for &(text, key, value, expected) in SET {
@@ -2583,6 +2898,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies [`push_array`] and [`push_object`] against Node 26
+	/// [`PUSH_ARRAY`] and [`PUSH_OBJECT`] vectors, including key reordering,
+	/// duplicate keys past the 16-key fast path, and skipped `__proto__`.
 	#[test]
 	fn push_array_and_object_match_node() {
 		for &(items, expected) in PUSH_ARRAY {
@@ -2601,6 +2919,8 @@ mod tests {
 		}
 	}
 
+	/// Verifies on randomized valid JSON that `JSON.stringify(JSON.parse(s))`
+	/// is idempotent (re-parsing and re-stringifying yields the exact same text).
 	#[test]
 	fn stringify_is_idempotent() {
 		let mut rng = Rng::new();
@@ -2612,6 +2932,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies on randomized JSON arrays that [`parse`], [`count_array`],
+	/// [`Item::parse`] + [`Item::push_json`], and [`Item::get`] (for indices,
+	/// out-of-bounds index, and `"length"`) all agree.
 	#[test]
 	fn array_views_agree() {
 		let mut rng = Rng::new();
@@ -2653,6 +2976,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies on randomly mutated inputs that [`Item::parse`], [`parse`], and
+	/// [`count_array`] never panic, agree on array validity, and produce valid
+	/// idempotent JSON whenever an input is accepted.
 	#[test]
 	fn corrupted_input_is_handled() {
 		let mut rng = Rng::new();
@@ -2671,6 +2997,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies exact byte-limit enforcement in [`push_array`], [`push_items`],
+	/// [`push_object`], and [`Item::push_set`] (including early rejection before
+	/// allocating huge sparse array holes).
 	#[test]
 	fn limits_are_exact() {
 		let mut rng = Rng::new();
@@ -2723,6 +3052,10 @@ mod tests {
 		assert_eq!(far("length", Some(JsStr::lit("4294967295"))), Some(false));
 	}
 
+	/// Compares [`JsonWriter::push_quoted`] against [`quote_ref`] on random
+	/// UTF-16 strings spanning 8-byte SWAR word boundaries, `U+D000..=U+D7FF`
+	/// non-surrogates (`0xED` lead byte), surrogate pairs, lone surrogates, and
+	/// exact byte limits.
 	#[test]
 	fn quoted_matches_reference() {
 		const UNITS: &[u16] = &[
@@ -2750,6 +3083,9 @@ mod tests {
 		}
 	}
 
+	/// Verifies that [`DEEP`]-level nested arrays and objects parse, serialize,
+	/// convert, index, and fail cleanly when unbalanced without overflowing the
+	/// call stack.
 	#[test]
 	fn deep_nesting_is_stack_safe() {
 		let arrays = format!("{}{}", "[".repeat(DEEP), "]".repeat(DEEP));
@@ -2769,6 +3105,9 @@ mod tests {
 		assert!(count_array(&JsStr::from_utf8(&unbalanced)).is_none());
 	}
 
+	/// Exhaustively tests every string of length `0..=SHORT_LEN` over
+	/// [`JSON_SYNTAX`] against Node 26 [`SHORT_ACCEPTED`], verifying
+	/// [`Item::parse`], [`Item::push_json`], [`parse`], and [`count_array`].
 	#[test]
 	fn short_syntax_matches_node() {
 		let accepted: FxHashMap<&str, &str> = SHORT_ACCEPTED.iter().copied().collect();
@@ -2789,6 +3128,10 @@ mod tests {
 		assert_eq!((texts.len(), found), (all, short.count()));
 	}
 
+	/// Verifies across exhaustive short inputs and randomized/mutated JSON that
+	/// [`JsonParser::skip_val`], [`JsonParser::stringify`], and
+	/// [`JsonParser::stringify_js`] agree on validity, consumed length, and
+	/// output with [`Item::parse`] + [`Item::push_json`] / [`Item::push_string`].
 	#[test]
 	fn raw_parsers_agree_with_skip_val() {
 		let mut rng = Rng::new();

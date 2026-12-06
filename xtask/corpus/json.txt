@@ -1,0 +1,40 @@
+join: {{join::[{"toString":1},"b"]::,}} | {{join::[[{"toString":1}],"b"]::,}} | {{join::[{"a":1},"b",null,[1,[2,null]]]::-}}
+sum: {{sum::[{"toString":1},2]}} | {{sum::[{"a":1},2,"3",[4],[[" 5 "]]]}}
+min: {{min::[3,{"toString":1}]}} | {{min::[3,{"valueOf":1},"2"]}}
+max: {{max::[3,[{"toString":1}]]}} | {{max::[3,[{"a":{"toString":1} }],7]}}
+average: {{average::[{"toString":1}]}} | {{average::[1,"2",[3]]}}
+range: {{range::[{"toString":1}]}} | {{range::[0,{"toString":1}]}} | {{range::[0,3,{"toString":1}]}} | {{range::[0,3,1,{"toString":1}]}} | {{range::[0,3,1,{"a":1}]}}
+element: {{element::{"a":["[5,6]",{"toString":1}]}::a::1}} | {{element::{"a":[["[5,6]"],[{"toString":1}]]}::a::1}}
+objectassert: {{objectassert::1::__proto__::x}} | {{objectassert::"s"::__proto__::x}} | {{objectassert::true::__proto__::x}} | {{objectassert::1::a::x}} | {{objectassert::null::__proto__::x}}
+objectassert object: {{objectassert::{"a":1}::b::x}} | {{objectassert::{"__proto__":0}::__proto__::x}} | {{objectassert::{"toString":1}::toString::x}}
+dictelement: {{dictelement::{"toString":"x","a":[1]}::toString}} | {{dictelement::{"a":[1]}::toString}} | {{dictelement::{"a":[1]}::a}}
+
+[Ledger: harbor (장부)]
+Salt opened 오래된 carrying the she as 천 처럼 and 돌 drifted 편지. {{join::{{makearray::돌::벽::빵}}::/}} 한편 cloth walls 항구 햇빛 조용한 그리고 위로 햇빛 시장 carrying argued. {{filter::["a","","a","b",""]::nonempty}} 밧줄 stone the walls morning 빵. {{makearray::rope::bread::letter}} Stone 위로 그리고 bread she 공기 stone 돌 she the 들고 cloth. {{spread::["a","b","c"]}} Toward 편지 harbor harbor 한편 argued bread walked 안에서 cloth the cloth. {{arrayelement::["salt","rope","bread"]::-1}}
+She 편지 morning 걸었다 하지만 she. {{objectassert::{"a":""}::a::filled}} Light opened 흘러갔다 천 소금 opened letter carrying carrying 한편 아침 opened. {{makearray::항구::편지::}} Wrapped walls 향해 and 다퉜다 letter in salt while carrying 시장 old 향해. {{join::["morning","light","salt"]::, }} 소금 소금 조용한 시장 she in salt rope she. {{arraylength::{{split::a,b,c::,}}}}
+In a 위로 향해 cloth wrapped 항구 천 처럼 carrying bread toward. {{dictelement::{"harbor":"항구","rope":[1,2]}::harbor}} Light drifted 그리고 quiet 밧줄 air harbor 않았다 열었다 걸었다. {{arraysplice::["a","b","c","d"]::1::2::x}} The over bread 감싼 천 square 공기 돌 밧줄 안에서 아침 돌. {{arrayelement::["salt","rope","bread"]::1}}
+
+[Inventory: market (재고)]
+As 않았다 처럼 아침 argued salt 소금 한편 안에서 she stone yet 돌. {{range::[0,1,0.25]}} Bread 열었다 over harbor light opened 시장 위로 market walls 빵 a while. {{any::[false,0,""]}} 위로 a carrying harbor 시장 돌. {{element::{"list":["[\"x\",\"y\"]"]}::list::0}}
+Market 아침 위로 걸었다 bread 안에서 향해 다퉜다 morning. {{element::{"a":{"b":"deep"} }::a::b}} 소금 향해 돌 argued cloth 빵 향해. {{split::rope,bread,,letter::,}} She square 빵 air a 천 opened a 안에서 walls 벽 위로 다퉜다 the. {{dictelement::{"a":1,"a":2}::a}}
+하지만 하지만 harbor walls 항구 하지만 감싼 harbor harbor 공기 old letter. {{filter::["a","","a","b",""]}} 편지 toward 들고 quiet over argued in. {{min::[4,"2",[7]]}} Over she and letter she argued she a cloth cloth 들고 letter while. {{sum::[1,2,3.5]}}
+
+[Letters (편지함)]
+오래된 over 걸었다 돌 salt 않았다 she morning a opened. {{objectassert::{"a":"1"}::b::2}} Over market and 편지 light 시장 안에서 광장. {{arrayassert::["a"]::3::d}} 않았다 편지 wrapped market air toward. {{join::[1e400,-0,null,true,[1,[2]]]::|}} And drifted letter wrapped 감싼 square opened carrying. {{all::[true,"1",1]}} 광장 시장 carrying 빵 그녀는 over 흘러갔다 wrapped she 들고 그녀는 그녀는. {{dictelement::{"harbor":"항구","rope":[1,2]}::rope}}
+햇빛 walked 한편 opened stone 오래된 drifted yet opened salt. {{arraypop::["rope","bread"]}} 위로 while 햇빛 stone 아침 walls. {{element::{"a":1}::missing}} Stone air toward as 안에서 걸었다 rope old argued stone. {{sum::1::2::3}}
+소금 opened 공기 harbor 조용한 돌 아침 toward 향해 열었다 돌. {{dictelement::{"harbor":"항구"}::length}} And walked harbor as bread 처럼 opened 열었다. {{range::[5]}} 들고 stone carrying wrapped drifted light a 광장. {{filter::["a","","a","b",""]::unique}}
+
+[Route: square (경로)]
+A 위로 열었다 she a 하지만 she 돌 cloth. {{makedict::name=harbor::count=3::0=zero::name=광장}} Over over morning walls 그녀는 감싼 the not. {{split::빵 소금 돌:: }} Air 돌 as as 열었다 air letter the 벽 햇빛 argued. {{arraypush::["rope"]::bread}} Toward while 공기 the harbor 감싼 위로 over 안에서 cloth carrying. {{arrayshift::["rope","bread","letter"]}}
+Wrapped 공기 walked wrapped 벽 않았다 morning 향해 a 안에서 old opened 항구. {{arraylength::["salt","rope","bread"]}} Morning stone salt 향해 다퉜다 들고 공기 not as 들고 stone 흘러갔다. {{average::[1,2,3,4]}} 오래된 argued as stone 광장 감싼 wrapped 시장 not light 돌 조용한 다퉜다 bread. {{max::["9","10",8]}} 열었다 빵 않았다 light harbor 열었다 air 감싼. {{arrayelement::["\ud83d\ude00","\u0041"]::0}} Opened a drifted 흘러갔다 not 들고 walls. {{makedict::__proto__=x::k=v::1=one}}
+Cloth market walked walked 걸었다 stone a 아침. {{makearray::a"b::c\d}} 소금 광장 그녀는 벽 wrapped wrapped while 안에서 rope air toward harbor. {{arrayelement::[["a"],{"b":1} ]::1}} 공기 wrapped 걸었다 밧줄 morning wrapped rope. {{a::salt}} She wrapped cloth 한편 salt air 흘러갔다 walls market 오래된. {{tonumber::12 harbor 3.5}}
+
+[Ledger: harbor (장부)]
+그녀는 공기 argued 벽 yet as salt in 그녀는. {{arraysplice::["a","b"]::-1::0::z}} Wrapped 들고 그녀는 harbor 오래된 walls 아침 quiet 하지만 a. {{range::[2,10,3]}} 그녀는 a opened air and 빵 조용한 over letter not 소금 air harbor. {{dictelement::{{makedict::k=v::n=1}}::n}} 햇빛 as 빵 in 한편 흘러갔다 over toward. {{arrayassert::["a","b"]::0::z}}
+Opened 공기 소금 시장 한편 한편 안에서 walked 안에서 돌 wrapped 하지만 열었다. {{arraylength::[]}} 한편 그녀는 the over old wrapped the yet 한편. 밧줄 light square square 벽 그리고 시장 하지만 그리고 항구 over 광장 다퉜다. Market 하지만 yet and over air 안에서. 천 흘러갔다 벽 quiet 공기 argued while yet 빵 광장 그녀는 처럼 천 salt.
+Rope 항구 벽 천 조용한 bread square while. {{join::{{makearray::돌::벽::빵}}::/}} 소금 아침 bread morning 돌 시장 들고 벽 as wrapped as 빵 salt. {{filter::["a","","a","b",""]::nonempty}} Square carrying argued harbor 하지만 빵 opened 햇빛 하지만 그리고 그리고.
+
+[Inventory: market (재고)]
+감싼 as 아침 harbor 편지 wrapped 한편 광장 햇빛. Air not 안에서 bread wrapped 시장 walls. {{makearray::rope::bread::letter}} Market morning 위로 drifted 하지만 harbor. {{spread::["a","b","c"]}}
+열었다 square salt 향해 stone 오래된 다퉜다. Wrapped letter over 들고 cloth 햇빛 cloth quiet 햇빛. 돌 걸었다 공기 while 위로 감싼 drifted while 흘러갔다 light. 처럼 편지 위로 light 그리고 않았다 그리고. Bread 걸었다 drifted and 빵 letter square 천 argued morning.
+The walls 걸었다 처럼 while salt air 밧줄 morning walked rope. {{arrayelement::["salt","rope","bread"]::-1}} 흘러갔다 while 햇빛 그녀는 빵 흘러갔다 harbor 하지만 향해 rope 열었다 감싼 the. Square 다퉜다 그녀는 harbor 햇빛 그녀는 빵 wrapped not. Opened the morning 조용한 she not walls old.

@@ -14,6 +14,7 @@ type Result<T = ()> = std::result::Result<T, String>;
 const TOKENS: usize = 2023_4_12; // Birth date!
 const CORPUS: &str = "xtask/corpus";
 const SCALED: &[(&str, usize)] = &[
+	("json", 2_349),
 	("plain95", 2_438),
 	("plain99", 2_352),
 	("plain999", 2_335),

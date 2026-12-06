@@ -30,58 +30,79 @@ impl PartialEq<str> for JsStr {
 	}
 }
 
-/// Slices by byte range; debug-asserts that both bounds lie on code unit
-/// boundaries.
+/// Slices by byte range.
+///
+/// # Panics
+///
+/// Panics if the range is inverted, out of bounds, or either bound does not lie
+/// on a code unit boundary.
 impl Index<Range<usize>> for JsStr {
 	type Output = JsStr;
 
 	/// Byte-range slice
 	#[inline]
+	#[track_caller]
 	fn index(&self, range: Range<usize>) -> &JsStr {
-		debug_assert!(self.get(range.clone()).is_some(), "not a code unit boundary");
-		JsStr::from_bytes(&self.0[range])
+		self.check_range(range)
 	}
 }
 
-/// Slices from a byte offset to the end; debug-asserts a code unit boundary.
+/// Slices from a byte offset to the end.
+///
+/// # Panics
+///
+/// Panics if `start` is out of bounds or not on a code unit boundary.
 impl Index<RangeFrom<usize>> for JsStr {
 	type Output = JsStr;
 
 	/// Slice from byte `start` to end
 	#[inline]
+	#[track_caller]
 	fn index(&self, range: RangeFrom<usize>) -> &JsStr {
-		&self[range.start..self.len()]
+		self.check_range(range.start..self.len())
 	}
 }
 
-/// Slices from the start to a byte offset; debug-asserts a code unit boundary.
+/// Slices from the start to a byte offset.
+///
+/// # Panics
+///
+/// Panics if `end` is out of bounds or not on a code unit boundary.
 impl Index<RangeTo<usize>> for JsStr {
 	type Output = JsStr;
 
 	/// Slice from 0 to byte `end`
 	#[inline]
+	#[track_caller]
 	fn index(&self, range: RangeTo<usize>) -> &JsStr {
-		&self[0..range.end]
+		self.check_range(0..range.end)
 	}
 }
 
-/// Borrows a BMP-only `&str` as a [`JsStr`]; debug-asserts that it contains no
-/// supplementary characters.
+/// Borrows a BMP-only `&str` as a [`JsStr`].
+///
+/// # Panics
+///
+/// Panics if `self` contains a supplementary character (`U+10000` or above),
+/// whose 4-byte UTF-8 form is not valid CESU-8. Use [`JsStr::from_utf8`] for
+/// arbitrary text.
 impl AsRef<JsStr> for str {
 	/// Reuse bytes as `JsStr`
+	#[track_caller]
 	fn as_ref(&self) -> &JsStr {
-		debug_assert!(
-			!self.bytes().any(|b| b >= 0xF0),
-			"supplementary character in {self:?}"
-		);
+		assert!(self.bytes().all(|b| b < 0xF0), "supplementary character in {self:?}");
 		JsStr::from_bytes(self.as_bytes())
 	}
 }
 
-/// Borrows a BMP-only [`String`] as a [`JsStr`]; debug-asserts that it contains
-/// no supplementary characters.
+/// Borrows a BMP-only [`String`] as a [`JsStr`].
+///
+/// # Panics
+///
+/// Panics if `self` contains a supplementary character (`U+10000` or above).
 impl AsRef<JsStr> for String {
 	/// Via `str` impl
+	#[track_caller]
 	fn as_ref(&self) -> &JsStr {
 		self.as_str().as_ref()
 	}
@@ -171,6 +192,10 @@ impl JsStr {
 	}
 
 	/// Reinterprets valid CESU-8 bytes as a [`JsStr`].
+	///
+	/// Callers must pass valid CESU-8: [`as_str`](Self::as_str) and
+	/// [`JsString::into_string_lossy`] rely on it for `from_utf8_unchecked`.
+	/// Public slicing checks code unit boundaries via `check_range`.
 	#[inline(always)]
 	const fn from_bytes(bytes: &[u8]) -> &Self {
 		// SAFETY: #[repr(transparent)] over [u8].
@@ -201,7 +226,8 @@ impl JsStr {
 					!= 0
 			}
 		};
-		// SAFETY: CESU-8 without surrogates is UTF-8.
+		// SAFETY: `self` is valid CESU-8 (type invariant), and CESU-8 without
+		//         surrogates is UTF-8.
 		(!surrogate).then(|| unsafe { std::str::from_utf8_unchecked(&self.0) })
 	}
 
@@ -275,13 +301,35 @@ impl JsStr {
 	/// Returns the subslice for byte `range`, or `None` if out of bounds,
 	/// inverted, or not aligned to code unit boundaries.
 	pub fn get(&self, range: Range<usize>) -> Option<&Self> {
-		let boundary =
-			|at: usize| self.0.get(at).is_none_or(|&b| !super::is_continuation(b));
 		(range.start <= range.end
 			&& range.end <= self.len()
-			&& boundary(range.start)
-			&& boundary(range.end))
+			&& self.is_boundary(range.start)
+			&& self.is_boundary(range.end))
 		.then(|| Self::from_bytes(&self.0[range]))
+	}
+
+	/// Returns `true` if byte offset `at` (`<= len`) starts a code unit or is
+	/// the end of the string.
+	fn is_boundary(&self, at: usize) -> bool {
+		self.0.get(at).is_none_or(|&b| !super::is_continuation(b))
+	}
+
+	/// Returns the subslice for byte `range`.
+	///
+	/// Every slicing path that is reachable from safe code goes through this
+	/// check: `as_str` hands the bytes to `from_utf8_unchecked`, so a slice
+	/// that splits a code unit would be undefined behavior.
+	///
+	/// # Panics
+	///
+	/// Panics if the range is inverted, out of bounds, or either bound does
+	/// not lie on a code unit boundary.
+	#[track_caller]
+	fn check_range(&self, range: Range<usize>) -> &Self {
+		match self.get(range.clone()) {
+			Some(s) => s,
+			None => slice_error_fail(self, range),
+		}
 	}
 
 	/// Returns the byte index of the first occurrence of `pat`, if any.
@@ -571,6 +619,22 @@ impl JsStr {
 	}
 }
 
+/// Panics with the reason [`JsStr::check_range`] rejected `range`.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn slice_error_fail(s: &JsStr, range: Range<usize>) -> ! {
+	let Range { start, end } = range;
+	if start > end {
+		panic!("slice index starts at {start} but ends at {end}");
+	}
+	if end > s.len() {
+		panic!("byte index {end} is out of bounds of a {}-byte string", s.len());
+	}
+	let at = if s.is_boundary(start) { end } else { start };
+	panic!("byte index {at} is not a code unit boundary");
+}
+
 /// An owned, growable JavaScript (UTF-16) string encoded in CESU-8.
 ///
 /// Dereferences to [`JsStr`]; see its documentation for encoding and indexing
@@ -674,30 +738,45 @@ impl JsString {
 
 	/// Shortens this string to `len` bytes.
 	///
-	/// Debug-asserts that `len` lies on a code unit boundary.
+	/// Has no effect if `len` is greater than or equal to the current length,
+	/// like [`String::truncate`].
+	///
+	/// # Panics
+	///
+	/// Panics if `len` does not lie on a code unit boundary.
+	#[track_caller]
 	pub fn truncate(&mut self, len: usize) {
-		debug_assert!(self.get(len..len).is_some(), "not a code unit boundary");
-		self.0.truncate(len);
+		if len < self.len() {
+			self.check_range(len..len);
+			self.0.truncate(len);
+		}
 	}
 
 	/// Replaces the specified byte `range` with `s`.
 	///
-	/// Debug-asserts that both bounds of `range` lie on code unit boundaries.
+	/// # Panics
+	///
+	/// Panics if the range is inverted, out of bounds, or either bound does not
+	/// lie on a code unit boundary.
+	#[track_caller]
 	pub fn replace_range<S: AsRef<JsStr> + ?Sized>(
 		&mut self,
 		range: Range<usize>,
 		s: &S,
 	) {
-		debug_assert!(self.get(range.clone()).is_some(), "not a code unit boundary");
+		self.check_range(range.clone());
 		self.0.splice(range, s.as_ref().0.iter().copied());
 	}
 
 	/// Splits the string at byte index `at`, returning `[at..]` and keeping
 	/// `[..at]`.
 	///
-	/// Debug-asserts that `at` lies on a code unit boundary.
+	/// # Panics
+	///
+	/// Panics if `at` is out of bounds or does not lie on a code unit boundary.
+	#[track_caller]
 	pub fn split_off(&mut self, at: usize) -> Self {
-		debug_assert!(self.get(at..at).is_some(), "not a code unit boundary");
+		self.check_range(at..at);
 		Self(self.0.split_off(at))
 	}
 

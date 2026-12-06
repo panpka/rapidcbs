@@ -167,7 +167,10 @@ pub(crate) fn repeat_count(s: &JsStr, count: f64) -> Option<usize> {
 	if count < 0.0 || count == f64::INFINITY {
 		return None;
 	}
-	if count != 0.0 && s.len_units() as f64 * count > MAX_LEN {
+	if s.is_empty() {
+		return Some(0);
+	}
+	if s.len_units() as f64 * count > MAX_LEN {
 		return None;
 	}
 	Some(count as usize)

@@ -72,37 +72,120 @@ Setting each flag to `true` enables the corresponding `risuChatParser` quirk:
 
 Caps `#func` and nested prompt call depth at 20 (`ERROR: Call stack limit reached`). When `false`, bounded only by `Budget::depth`.
 
+```
+{{#func f}}{{#if {{equal::{{arg::1}}::0}}}}{{return::done}}{{/if}}{{call::f::{{calc::{{arg::1}}-1}}}}{{/func}}{{call::f::20}}
+```
+
+- `false`: `"done"`
+- `true`: `"ERROR: Call stack limit reached"`
+
 ### `scope_limit`
 
 Caps open tag/block nesting at 511 scopes; deeper tags never close and unwind to `<`. When `false`, no artificial scope cap is enforced.
+
+With `user.name = "Alice"` and 510 unclosed `{{` before `{{user}}`:
+
+- `false`: ends with `"{{Alice"` (`{{user}}` closes and evaluates normally)
+- `true`: ends with `"{{<user}}"` (the 511th tag never closes and unwinds `{{` to `<`)
 
 ### `eager_when`
 
 Evaluates both `#when` arms eagerly before selecting the matching branch. When `false`, evaluates `#when` lazily and skips the untaken arm.
 
+```
+{{#when::1}}{{settempvar::x::a}}{{:else}}{{settempvar::x::b}}{{/when}}{{tempvar::x}}
+```
+
+- `false`: `"a"` (`:else` is skipped)
+- `true`: `"b"` (both arms run, so `settempvar::x::b` overwrites `x`)
+
 ### `eager_call`
 
 Expands `call::` even inside pure or skipped blocks (such as false `#if` or `#pure`). When `false`, skips `call::` in those blocks.
 
+```
+{{#func f}}hi{{/func}}{{#pure}}{{call::f}}{{/pure}}
+```
+
+- `false`: `"{{call::f}}"`
+- `true`: `"hi"`
+
 ### `leak_funcs`
 
-Keeps `#func` definitions declared inside a nested prompt render alive in the caller if any function was called. When `false`, discards nested definitions on return.
+Keeps `#func` definitions declared inside a nested prompt render alive for subsequent nested prompt renders in the caller if any function was called. When `false`, discards nested definitions on return.
+
+With `user.persona = "{{#func f}}hi{{/func}}{{call::f}}"` and `char.description = "{{call::f}}"`:
+
+```
+{{persona}} / {{description}}
+```
+
+- `false`: `"hi / {{call::f}}"`
+- `true`: `"hi / hi"`
 
 ### `leak_proto`
 
 Mirrors `Object.prototype` key leakage (`__proto__`, `constructor`, `toString`, etc.) in `tempvar`, `settempvar`, and `getglobalvar`. When `false`, performs clean map lookups without prototype leakage.
 
+```
+{{tempvar::toString}}
+```
+
+- `false`: `""`
+- `true`: `"function toString() { [native code] }"`
+
+```
+{{settempvar::__proto__::x}}{{tempvar::__proto__}}
+```
+
+- `false`: `"x"`
+- `true`: `"[object Object]"` (`__proto__` assignment is dropped)
+
 ### `render_throw`
 
 Throws (`Error::Throw`, restoring the outer tag in nested renders) when `element` or `getglobalvar` yields a non-string value. When `false`, formats non-string values as text.
+
+```
+{{element::[1, 2]::0}}
+```
+
+- `false`: `"1"`
+- `true`: `Err(Error::Throw)`
+
+In a nested render with `user.persona = "{{element::[1, 2]::0}}"`:
+
+```
+{{persona}}
+```
+
+- `false`: `"1"`
+- `true`: `"{{persona}}"` (outer tag is restored)
 
 ### `drop_visualize`
 
 Disables `Options::visualize` inside nested prompt renders. When `false`, propagates `Options::visualize` to nested renders.
 
+With `Options { visualize: true, .. }` and `user.persona = "{{comment::hi}}"`:
+
+```
+{{persona}}
+```
+
+- `false`: `"<div class=\"risu-comment\">hi</div>"`
+- `true`: `""`
+
 ### `div_timestamp`
 
 Divides the custom timestamp argument in `{{time::...}}` and `{{date::...}}` by `1000`. When `false`, uses the timestamp in milliseconds as given.
+
+With `timezone = "UTC"`:
+
+```
+{{date::YYYY-MM-DD::1700000000000}}
+```
+
+- `false`: `"2023-11-14"`
+- `true`: `"1970-01-20"` (`1700000000000 / 1000` ms)
 
 ## License
 

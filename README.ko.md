@@ -72,37 +72,120 @@ let opt = Options { compat, ..Default::default() };
 
 `#func` 및 중첩 프롬프트 호출 깊이를 20으로 제한합니다(`ERROR: Call stack limit reached`). `false`면 `Budget::depth`로만 제한합니다.
 
+```
+{{#func f}}{{#if {{equal::{{arg::1}}::0}}}}{{return::done}}{{/if}}{{call::f::{{calc::{{arg::1}}-1}}}}{{/func}}{{call::f::20}}
+```
+
+- `false`: `"done"`
+- `true`: `"ERROR: Call stack limit reached"`
+
 ### `scope_limit`
 
 열린 태그/블록의 중첩을 511 스코프로 제한하며, 그보다 깊은 태그는 닫히지 않고 `<`로 풀립니다. `false`면 별도의 스코프 제한을 두지 않습니다.
+
+`user.name = "Alice"`이고 `{{user}}` 앞에 닫히지 않은 `{{`가 510개 있을 때:
+
+- `false`: `"{{Alice"`로 끝남 (`{{user}}`가 정상적으로 닫혀 평가됨)
+- `true`: `"{{<user}}"`로 끝남 (511번째 태그가 닫히지 않고 `{{`가 `<`로 풀림)
 
 ### `eager_when`
 
 `#when` 분기를 선택하기 전에 양쪽 본문을 모두 즉시 평가합니다. `false`면 지연 평가해 선택되지 않은 분기를 건너뜁니다.
 
+```
+{{#when::1}}{{settempvar::x::a}}{{:else}}{{settempvar::x::b}}{{/when}}{{tempvar::x}}
+```
+
+- `false`: `"a"` (`:else` 분기를 건너뜀)
+- `true`: `"b"` (양쪽 분기가 모두 실행되어 `settempvar::x::b`가 `x`를 덮어씀)
+
 ### `eager_call`
 
 pure 블록이나 건너뛴 블록(거짓 `#if`, `#pure` 등) 안에서도 `call::`을 확장합니다. `false`면 해당 블록 안의 `call::`을 건너뜁니다.
 
+```
+{{#func f}}hi{{/func}}{{#pure}}{{call::f}}{{/pure}}
+```
+
+- `false`: `"{{call::f}}"`
+- `true`: `"hi"`
+
 ### `leak_funcs`
 
-중첩 프롬프트 렌더링 도중 함수를 호출한 경우 내부 `#func` 정의가 호출자로 누출됩니다. `false`면 렌더링이 끝날 때 내부 정의를 버립니다.
+중첩 프롬프트 렌더링 도중 함수를 호출한 경우 내부 `#func` 정의가 호출자의 이후 중첩 프롬프트 렌더링으로 누출됩니다. `false`면 렌더링이 끝날 때 내부 정의를 버립니다.
+
+`user.persona = "{{#func f}}hi{{/func}}{{call::f}}"`, `char.description = "{{call::f}}"`일 때:
+
+```
+{{persona}} / {{description}}
+```
+
+- `false`: `"hi / {{call::f}}"`
+- `true`: `"hi / hi"`
 
 ### `leak_proto`
 
 `tempvar`, `settempvar`, `getglobalvar`에서 `Object.prototype` 키(`__proto__`, `constructor`, `toString` 등) 누출을 재현합니다. `false`면 프로토타입 누출 없이 일반 맵 조회로 동작합니다.
 
+```
+{{tempvar::toString}}
+```
+
+- `false`: `""`
+- `true`: `"function toString() { [native code] }"`
+
+```
+{{settempvar::__proto__::x}}{{tempvar::__proto__}}
+```
+
+- `false`: `"x"`
+- `true`: `"[object Object]"` (`__proto__` 대입이 무시됨)
+
 ### `render_throw`
 
 `element`나 `getglobalvar` 결과가 문자열이 아닐 때 예외를 발생시킵니다(`Error::Throw`, 중첩 렌더링에서는 바깥 태그를 복원). `false`면 비문자열 결과를 그대로 텍스트로 포매팅합니다.
+
+```
+{{element::[1, 2]::0}}
+```
+
+- `false`: `"1"`
+- `true`: `Err(Error::Throw)`
+
+`user.persona = "{{element::[1, 2]::0}}"`인 중첩 렌더링에서:
+
+```
+{{persona}}
+```
+
+- `false`: `"1"`
+- `true`: `"{{persona}}"` (바깥 태그가 복원됨)
 
 ### `drop_visualize`
 
 중첩 프롬프트 렌더링에서 `Options::visualize`를 비활성화합니다. `false`면 중첩 렌더링에도 `Options::visualize`를 그대로 전달합니다.
 
+`Options { visualize: true, .. }`, `user.persona = "{{comment::hi}}"`일 때:
+
+```
+{{persona}}
+```
+
+- `false`: `"<div class=\"risu-comment\">hi</div>"`
+- `true`: `""`
+
 ### `div_timestamp`
 
 `{{time::...}}` 및 `{{date::...}}`의 타임스탬프 인자를 `1000`으로 나눕니다. `false`면 타임스탬프를 밀리초 값 그대로 사용합니다.
+
+`timezone = "UTC"`일 때:
+
+```
+{{date::YYYY-MM-DD::1700000000000}}
+```
+
+- `false`: `"2023-11-14"`
+- `true`: `"1970-01-20"` (`1700000000000 / 1000` ms)
 
 ## 라이선스
 

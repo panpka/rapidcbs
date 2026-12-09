@@ -1,10 +1,12 @@
 # RapidCBS
 
+English | [한국어](README.ko.md)
+
 Extremely fast RisuAI CBS (Curly Braced Syntax) template engine written in Rust.
 
 ## Usage
 
-Add the crate to your `Cargo.toml` (the library name is `rcbs`):
+Add the crate to your `Cargo.toml`:
 
 ```sh
 cargo add pka-rapidcbs
@@ -30,9 +32,9 @@ fn main() -> rcbs::Result<()> {
 
 ## Features
 
-- **Compatibility modes**: `CompatFlags::COMPAT` mirrors RisuAI `risuChatParser` quirks (call stack and scope limits, eager `#when` / `call::`, leaked `#func` definitions, `Object.prototype` members leaking into `tempvar` / `getglobalvar` lookups, nested render throws, dropped `visualize`). The default `CompatFlags::PANPKA` uses cleaner semantics such as lazy `#when` and budget-bounded depth.
-- **JavaScript-compatible semantics**: `JsStr` / `JsString` preserve UTF-16 code units (including unpaired surrogates) via CESU-8, with JS-compatible number formatting and JSON array/object operations.
-- **Fast paths and bounded execution**: Plain inputs without tags borrow the input directly (`Cow::Borrowed`), leaf tags bypass buffer staging, and `Budget { depth, alloc }` bounds recursion and output growth.
+- **Compatibility modes**: Switch between clean default mode (`CompatFlags::PANPKA`) and bug-for-bug `risuChatParser` compatibility (`CompatFlags::COMPAT`), or combine individual flags (see [Compatibility Flags](#compatibility-flags)).
+- **JS-compatible behavior**: `JsStr` / `JsString` preserve UTF-16 code units (including unpaired surrogates) via CESU-8, with JS-compatible number formatting and JSON array/object operations.
+- **Execution limits**: `Budget { depth, alloc }` bounds recursion depth and output growth.
 
 ## Benchmarks
 
@@ -46,6 +48,61 @@ Measured with `cargo xtask bench` against the original `risuChatParser` (Node.js
 | `plain999`  | 286.32 µs |        307.67 ms | 1074.58x |
 | `plainonly` |  83.05 µs |        322.92 ms | 3888.06x |
 | `when`      |   2.58 ms |        114.16 ms |   44.25x |
+
+## Compatibility Flags
+
+`CompatFlags` controls whether `rcbs` reproduces specific RisuAI `risuChatParser` quirks, and provides two presets:
+
+- `CompatFlags::PANPKA` (default): all flags `false` — uses clean behavior bounded by `Budget`.
+- `CompatFlags::COMPAT`: all flags `true` — mirrors `risuChatParser` behavior.
+
+Because `CompatFlags` is `#[non_exhaustive]`, customize individual flags starting from a preset:
+
+```rust
+use rcbs::{CompatFlags, Options};
+
+let mut compat = CompatFlags::PANPKA;
+compat.eager_when = true;
+let opt = Options { compat, ..Default::default() };
+```
+
+Setting each flag to `true` enables the corresponding `risuChatParser` quirk:
+
+### `stack_limit`
+
+Caps `#func` and nested prompt call depth at 20 (`ERROR: Call stack limit reached`). When `false`, bounded only by `Budget::depth`.
+
+### `scope_limit`
+
+Caps open tag/block nesting at 511 scopes; deeper tags never close and unwind to `<`. When `false`, no artificial scope cap is enforced.
+
+### `eager_when`
+
+Evaluates both `#when` arms eagerly before selecting the matching branch. When `false`, evaluates `#when` lazily and skips the untaken arm.
+
+### `eager_call`
+
+Expands `call::` even inside pure or skipped blocks (such as false `#if` or `#pure`). When `false`, skips `call::` in those blocks.
+
+### `leak_funcs`
+
+Keeps `#func` definitions declared inside a nested prompt render alive in the caller if any function was called. When `false`, discards nested definitions on return.
+
+### `leak_proto`
+
+Mirrors `Object.prototype` key leakage (`__proto__`, `constructor`, `toString`, etc.) in `tempvar`, `settempvar`, and `getglobalvar`. When `false`, performs clean map lookups without prototype leakage.
+
+### `render_throw`
+
+Throws (`Error::Throw`, restoring the outer tag in nested renders) when `element` or `getglobalvar` yields a non-string value. When `false`, formats non-string values as text.
+
+### `drop_visualize`
+
+Disables `Options::visualize` inside nested prompt renders. When `false`, propagates `Options::visualize` to nested renders.
+
+### `div_timestamp`
+
+Divides the custom timestamp argument in `{{time::...}}` and `{{date::...}}` by `1000`. When `false`, uses the timestamp in milliseconds as given.
 
 ## License
 

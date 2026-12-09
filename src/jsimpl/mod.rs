@@ -7,7 +7,8 @@
 //!   [`Replacer`]): UTF-16 string operations stored in CESU-8.
 //! - [`json`]: lazy JSON parsing, JavaScript property access, and bounded
 //!   serialization.
-//! - [`b64`]: Base64 encoding and decoding matching `Buffer.from(..., "base64")`.
+//! - [`b64`]: Base64 encoding and decoding matching `Buffer.from(..., "base64")`
+//!   in the npm `buffer` polyfill.
 //! - Top-level helpers in this file: ECMAScript whitespace/line-terminator
 //!   classification, numeric parsing (`Number`, `parseFloat`, `parseInt`),
 //!   number formatting (`String`, `toFixed`, `toString(16)`), math and integer

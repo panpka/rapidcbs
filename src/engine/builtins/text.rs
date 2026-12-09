@@ -209,7 +209,7 @@ pub(super) fn file(
 		return Some(wrap(&["<br><div class=\"risu-file\">", "</div><br>"], [name], out));
 	}
 	// `Buffer.from(undefined)` throws
-	out.push_utf8_lossy(&b64::decode(args.next()?));
+	jsimpl::decode_buffer(out, &b64::decode(args.next()?));
 	Some(Eval::Scratch)
 }
 

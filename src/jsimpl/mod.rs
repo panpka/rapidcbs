@@ -367,6 +367,23 @@ pub(crate) fn decode_text(out: &mut JsString, bytes: &[u8]) {
 	out.push_utf8_lossy(bytes);
 }
 
+/// Decodes UTF-8 `bytes` into `out`, matching `buf.toString('utf-8')` in the
+/// npm `buffer` polyfill.
+///
+/// Keeps a leading BOM and writes one `U+FFFD` per invalid byte instead of
+/// per broken sequence (e.g. `E1 80 41` -> `"\u{FFFD}\u{FFFD}A"`). Every byte
+/// after the first in `chunk.invalid()` is a continuation byte, so replacing
+/// each byte matches the polyfill's 1-byte step on errors.
+pub(crate) fn decode_buffer(out: &mut JsString, bytes: &[u8]) {
+	out.reserve(bytes.len());
+	for chunk in bytes.utf8_chunks() {
+		out.push_utf8(chunk.valid());
+		for _ in chunk.invalid() {
+			out.push_char(char::REPLACEMENT_CHARACTER);
+		}
+	}
+}
+
 /// Returns the byte length of the longest JavaScript float literal prefix in
 /// `bytes`, or `None` if no valid prefix starts at index `0`.
 ///
@@ -2021,6 +2038,31 @@ mod tests {
 		(&[0xF0, 0x9F, 0x98], "�"),
 	];
 
+	/// `[bytes, expected]` pairs from `buffer@6.0.3`:
+	/// `Buffer.from(bytes).toString('utf-8')`.
+	const DECODE_BUFFER: &[(&[u8], &str)] = &[
+		(&[], ""),
+		(&[0x61], "a"),
+		(&[0xEF, 0xBB, 0xBF, 0x61], "\u{feff}a"),
+		(&[0xEF, 0xBB], "��"),
+		(&[0x61, 0xFF, 0x62], "a�b"),
+		(&[0xE2, 0x82], "��"),
+		(&[0xE1, 0x80, 0x41], "��A"),
+		(&[0xED, 0xA0, 0x80], "���"),
+		(&[0xF0, 0x9F, 0x98, 0x80], "😀"),
+		(&[0xF0, 0x9F, 0x98], "���"),
+		(&[0xF0, 0x90, 0x80], "���"),
+		(&[0xF0, 0x9F, 0x98, 0x41], "���A"),
+		(&[0xC0, 0x80], "��"),
+		(&[0xC0, 0xAF], "��"),
+		(&[0xE0, 0x80, 0x80], "���"),
+		(&[0xF4, 0x90, 0x80, 0x80], "����"),
+		(&[0xF5, 0x80], "��"),
+		(&[0xF8, 0x88, 0x80, 0x80], "����"),
+		(&[0xFF, 0xFE], "��"),
+		(&[0x80, 0xBF], "��"),
+	];
+
 	/// Deterministic xorshift64 PRNG used by randomized property tests.
 	struct Rng(u64);
 
@@ -2088,6 +2130,47 @@ mod tests {
 		let mut out = JsString::new();
 		write(&mut out);
 		out
+	}
+
+	/// Reference decoder ported from `utf8Slice` in `buffer@6.0.3`, returning
+	/// UTF-16 code units. Tests compare [`decode_buffer`] against it.
+	fn decode_buffer_ref(bytes: &[u8]) -> Vec<u16> {
+		let mut units = Vec::new();
+		let mut i = 0;
+		while i < bytes.len() {
+			let first = u32::from(bytes[i]);
+			let mut len = match first {
+				0xF0.. => 4,
+				0xE0.. => 3,
+				0xC0.. => 2,
+				_ => 1,
+			};
+			let mut point = None;
+			if let Some(seq) = bytes.get(i..i + len) {
+				let cont = |k: usize| u32::from(seq[k]) & 0x3F;
+				let valid = seq[1..].iter().all(|&b| b & 0xC0 == 0x80);
+				point = match len {
+					1 => (first < 0x80).then_some(first),
+					2 if valid => Some((first & 0x1F) << 6 | cont(1)).filter(|&p| p > 0x7F),
+					3 if valid => Some((first & 0xF) << 12 | cont(1) << 6 | cont(2))
+						.filter(|&p| p > 0x7FF && !(0xD800..=0xDFFF).contains(&p)),
+					4 if valid => {
+						Some((first & 0xF) << 18 | cont(1) << 12 | cont(2) << 6 | cont(3))
+							.filter(|&p| p > 0xFFFF && p < 0x11_0000)
+					}
+					_ => None,
+				};
+			}
+			let point = point.unwrap_or_else(|| {
+				// insert `U+FFFD` and advance only 1 byte
+				len = 1;
+				0xFFFD
+			});
+			let c = char::from_u32(point).expect("a scalar value");
+			units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+			i += len;
+		}
+		units
 	}
 
 	/// Enumerates every string of length `0..=max_len` over [`NUM_SYNTAX`].
@@ -2367,6 +2450,37 @@ mod tests {
 				JsString::from(expected),
 				"{bytes:x?}"
 			);
+		}
+	}
+
+	/// Verifies [`decode_buffer`] and [`decode_buffer_ref`] against
+	/// [`DECODE_BUFFER`], then compares them on random byte strings biased
+	/// toward lead, continuation, and boundary bytes.
+	#[test]
+	fn decode_buffer_matches_polyfill() {
+		for &(bytes, expected) in DECODE_BUFFER {
+			let expected = JsString::from(expected);
+			assert_eq!(text(|out| decode_buffer(out, bytes)), expected, "{bytes:x?}");
+			assert!(
+				decode_buffer_ref(bytes).into_iter().eq(expected.units()),
+				"{bytes:x?}"
+			);
+		}
+		const POOL: &[u8] = &[
+			0x00, 0x41, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF,
+			0xE0, 0xE1, 0xED, 0xEE, 0xEF, 0xF0, 0xF1, 0xF4, 0xF5, 0xF8, 0xFF,
+		];
+		let mut rng = Rng::new();
+		for _ in 0..ITERATIONS {
+			let len = rng.below(13) as usize;
+			let bytes: Vec<u8> = (0..len)
+				.map(|_| match rng.below(4) {
+					0 => rng.next() as u8,
+					_ => POOL[rng.below(POOL.len() as u64) as usize],
+				})
+				.collect();
+			let got = text(|out| decode_buffer(out, &bytes));
+			assert!(got.units().eq(decode_buffer_ref(&bytes)), "{bytes:x?}");
 		}
 	}
 }

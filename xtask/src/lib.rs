@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-use rcbs::{CharContext, Context, UserContext};
+use rcbs::{CharContext, Context, HostContext, LLMsContext, UserContext};
 use serde_json::json;
 
 pub const USER: &str = "Alice";
@@ -13,12 +13,48 @@ pub const CHAR: &str = "Seraphina";
 pub const TEMPLATE_VARS: &str = "t=tv\nd=tmpl";
 pub const DEFAULT_VARS: &str = "d=dv\nx=1=2\n=e\nd=second\nn=5";
 pub const GLOBAL_VARS: &[(&str, &str)] = &[("g", "gv"), ("toggle_t", "1")];
+pub const PERSONALITY: &str = "p {{user}}";
+pub const DESCRIPTION: &str = "d {{char}}";
+pub const SCENARIO: &str = "s::1";
+pub const EXAMPLE_MSG: &str = "e}}";
+pub const FIRST_MSG: &str = "hi {{user}}";
+pub const MAIN_PROMPT: &str = "m {{getvar::n}}";
+pub const JAILBREAK: &str = "j";
+pub const GLOBAL_NOTE: &str = "{{#if 1}}n{{/if}}";
+pub const MAIN_MODEL: &str = "";
+pub const AUX_MODEL: &str = "";
+pub const MAX_CONTEXT: u32 = 4000;
+pub const EMOTIONS: &[&str] = &["smile", "cry"];
+const SCREEN: (u32, u32) = (1024, 768); // happy-dom's default window
 
 // same user, char and variables as the worker
 pub fn context() -> Context {
 	let mut ctx = Context {
 		user: UserContext { name: USER.into(), ..Default::default() },
-		char: CharContext { name: CHAR.into(), ..Default::default() },
+		char: CharContext {
+			name: CHAR.into(),
+			personality: PERSONALITY.into(),
+			description: DESCRIPTION.into(),
+			scenario: SCENARIO.into(),
+			example_msg: EXAMPLE_MSG.into(),
+			greetings: vec![FIRST_MSG.into()],
+			emotions: EMOTIONS.iter().map(|&e| e.into()).collect(),
+			..Default::default()
+		},
+		host: HostContext {
+			screen_width: SCREEN.0,
+			screen_height: SCREEN.1,
+			max_context: MAX_CONTEXT,
+			..Default::default()
+		},
+		llms: LLMsContext {
+			main_model: MAIN_MODEL.into(),
+			aux_model: AUX_MODEL.into(),
+			..Default::default()
+		},
+		main_prompt: MAIN_PROMPT.into(),
+		jailbreak: JAILBREAK.into(),
+		global_note: GLOBAL_NOTE.into(),
 		..Default::default()
 	};
 	for line in [DEFAULT_VARS, TEMPLATE_VARS].iter().flat_map(|vars| vars.split('\n')) {
@@ -76,8 +112,8 @@ impl Utf16 {
 }
 
 const PNPM: &str = "pnpm@11.28.10";
-const RISUAI_REPO: &str = "https://github.com/kwaroran/RisuAI.git";
-const RISUAI_COMMIT: &str = "7be37f64fce428868559963db3e966ade1808f1c";
+const REPO: &str = "https://github.com/kwaroran/RisuAI.git";
+const COMMIT_HASH: &str = "7be37f64fce428868559963db3e966ade1808f1c";
 const WORKER_FILE: &str = "rcbs-worker.mjs";
 const WORKER_JS: &str = include_str!("../worker.mjs");
 
@@ -102,19 +138,12 @@ fn checkout(dir: &Path) -> io::Result<()> {
 		}
 		fs::create_dir_all(dir)?;
 		exec(git(dir).args(["init", "--quiet"]))?;
-		exec(git(dir).args(["remote", "add", "origin", RISUAI_REPO]))?;
+		exec(git(dir).args(["remote", "add", "origin", REPO]))?;
 	}
 	let head = output(git(dir).args(["rev-parse", "--verify", "--quiet", "HEAD"])).ok();
-	if head.as_deref() != Some(RISUAI_COMMIT) {
-		exec(git(dir).args([
-			"fetch",
-			"--quiet",
-			"--depth",
-			"1",
-			"origin",
-			RISUAI_COMMIT,
-		]))?;
-		exec(git(dir).args(["checkout", "--quiet", "--detach", RISUAI_COMMIT]))?;
+	if head.as_deref() != Some(COMMIT_HASH) {
+		exec(git(dir).args(["fetch", "--quiet", "--depth", "1", "origin", COMMIT_HASH]))?;
+		exec(git(dir).args(["checkout", "--quiet", "--detach", COMMIT_HASH]))?;
 	}
 	Ok(())
 }
@@ -122,7 +151,7 @@ fn checkout(dir: &Path) -> io::Result<()> {
 fn resolve_deps(dir: &Path) -> io::Result<()> {
 	let lockfile = output(git(dir).args(["hash-object", "pnpm-lock.yaml"]))?;
 	let stamp_path = dir.join("node_modules/.rcbs-install-stamp");
-	let stamp = format!("{RISUAI_COMMIT}\n{lockfile}\n");
+	let stamp = format!("{COMMIT_HASH}\n{lockfile}\n");
 	if fs::read_to_string(&stamp_path).is_ok_and(|old| old == stamp) {
 		return Ok(());
 	}
@@ -183,6 +212,23 @@ impl Worker {
 		let script = install()?;
 		let globals: serde_json::Map<_, _> =
 			GLOBAL_VARS.iter().map(|&(k, v)| (k.to_owned(), json!(v))).collect();
+		let character = json!({
+			"personality": PERSONALITY,
+			"desc": DESCRIPTION,
+			"scenario": SCENARIO,
+			"exampleMessage": EXAMPLE_MSG,
+			"firstMessage": FIRST_MSG,
+			"alternateGreetings": [],
+			"emotionImages": EMOTIONS.iter().map(|e| [*e, ""]).collect::<Vec<_>>(),
+		});
+		let db = json!({
+			"mainPrompt": MAIN_PROMPT,
+			"jailbreak": JAILBREAK,
+			"globalNote": GLOBAL_NOTE,
+			"aiModel": MAIN_MODEL,
+			"subModel": AUX_MODEL,
+			"maxContext": MAX_CONTEXT,
+		});
 		let mut child = Command::new("node")
 			.arg("--disable-warning=ExperimentalWarning")
 			.arg(&script)
@@ -192,6 +238,8 @@ impl Worker {
 			.env("RCBS_DEFAULT_VARS", DEFAULT_VARS)
 			.env("RCBS_TEMPLATE_VARS", TEMPLATE_VARS)
 			.env("RCBS_GLOBAL_VARS", serde_json::Value::Object(globals).to_string())
+			.env("RCBS_CHARACTER", character.to_string())
+			.env("RCBS_DB", db.to_string())
 			.stdin(Stdio::piped())
 			.stdout(Stdio::piped())
 			.spawn()?;

@@ -1,12 +1,12 @@
-//! Node.js-compatible Base64 encoding and decoding.
+//! Base64 encoding and decoding matching the npm `buffer` polyfill.
 //!
-//! [`encode`] matches `Buffer.from(bytes).toString('base64')` (standard
-//! RFC 4648 Base64 with `=` padding).
+//! [`encode`] matches `Buffer.from(bytes).toString('base64')`
+//! (standard RFC 4648 Base64 with `=` padding).
 //!
-//! [`decode`] matches `Buffer.from(s, 'base64')`. Unlike strict Base64
-//! decoders, Node.js accepts both standard (`+`, `/`) and URL-safe (`-`, `_`)
-//! alphabets, ignores invalid characters, stops at the first `=`, and inspects
-//! only the low 8 bits of each UTF-16 code unit.
+//! [`decode`] matches `Buffer.from(s, 'base64')` in the npm `buffer` polyfill
+//! used by RisuAI. It accepts both standard (`+`, `/`) and URL-safe (`-`, `_`)
+//! digits, stops at the first `=`, and ignores every other character
+//! (including non-ASCII).
 
 use std::ptr;
 
@@ -31,7 +31,7 @@ const DIGITS: &[u8; 64] =
 /// - Standard digits (`A`–`Z`, `a`–`z`, `0`–`9`, `+`, `/`) to `0..64`.
 /// - URL-safe digits (`-`, `_`) to `62` and `63`.
 /// - `=` to [`STOP`].
-/// - All other byte values to [`SKIP`].
+/// - All other bytes (including non-ASCII `0x80..=0xFF`) to [`SKIP`].
 const DECODE: [u8; 256] = {
 	let mut table = [SKIP; 256];
 	let mut i = 0;
@@ -47,7 +47,7 @@ const DECODE: [u8; 256] = {
 
 /// Encodes `bytes` as standard Base64 and appends the result to `out`.
 ///
-/// Matches Node.js `Buffer.from(bytes).toString('base64')`:
+/// Matches `Buffer.from(bytes).toString('base64')`:
 /// - Uses the standard RFC 4648 Section 4 alphabet (`A`–`Z`, `a`–`z`, `0`–`9`,
 ///   `+`, `/`).
 /// - Pads the output with `=` to a multiple of 4 ASCII characters.
@@ -65,31 +65,27 @@ pub(crate) fn encode(bytes: &[u8], out: &mut JsString) {
 	}
 }
 
-/// Decodes a Base64-encoded [`JsStr`] into bytes using Node.js rules.
+/// Decodes a Base64 [`JsStr`] into bytes, matching `Buffer.from(s, 'base64')`
+/// in the npm `buffer` polyfill.
 ///
-/// Matches Node.js `Buffer.from(s, 'base64')`:
-/// - Accepts both standard (`+`, `/`) and URL-safe (`-`, `_`) alphabets,
-///   including mixed use in the same string.
-/// - Stops immediately at the first `=` character; all characters after it are
-///   ignored. Trailing `=` padding is optional.
-/// - Ignores any non-Base64 characters (such as whitespace or punctuation)
-///   instead of returning an error.
-/// - Discards trailing incomplete bits when the remaining bits are fewer than
-///   8 (for example, a single trailing digit provides 6 bits and produces no
-///   byte).
-/// - For non-ASCII characters, inspects only the low 8 bits (`unit as u8`) of
-///   each UTF-16 code unit, matching Node.js. For example, `U+0141` (`Ł`) is
-///   read as `0x41` (`'A'`, value `0`), and `U+013D` (`Ľ`) is read as `0x3D`
-///   (`'='`, stop). Supplementary characters are read as two UTF-16 surrogate
-///   code units.
+/// Decoding rules:
+/// - Accepts standard (`+`, `/`) and URL-safe (`-`, `_`) digits, even mixed.
+/// - Stops at the first `=`. Trailing `=` padding is optional.
+/// - Ignores all other characters without error, including whitespace,
+///   punctuation, and all non-ASCII text (such as emoji or lone surrogates).
+/// - Drops leftover trailing bits when fewer than 8 bits remain (for example,
+///   one trailing digit has 6 bits and produces no byte).
 ///
 /// # Implementation
 ///
-/// Uses an ASCII fast path that decodes full 16-byte and 4-byte groups directly
-/// into the output buffer and skips ignored ASCII bytes between groups. Because
-/// the fast path consumes only complete 4-digit groups and ASCII bytes
-/// (`< 0x80`), it always exits with 0 buffered bits on a valid CESU-8 code-unit
-/// boundary. Any remaining input is then decoded by [`decode_tail`].
+/// Scans `s.as_bytes()` directly. In CESU-8, ASCII bytes are `0x00..=0x7F`
+/// and non-ASCII characters only use bytes `>= 0x80`. Because [`DECODE`] maps
+/// all bytes `>= 0x80` to [`SKIP`], non-ASCII text is ignored automatically.
+///
+/// The fast path decodes 16-byte and 4-byte digit groups straight into `out`,
+/// skipping [`SKIP`] bytes between groups. It only processes full 4-digit
+/// groups, so 0 bits are left buffered when the loop stops. If bytes remain
+/// before `=`, [`decode_tail`] decodes the rest.
 pub(crate) fn decode(s: &JsStr) -> Vec<u8> {
 	let bytes = s.as_bytes();
 	let len = bytes.len();
@@ -97,7 +93,7 @@ pub(crate) fn decode(s: &JsStr) -> Vec<u8> {
 	let mut out = Vec::<u8>::with_capacity(cap);
 	let dst = out.as_mut_ptr();
 	let (mut at, mut written) = (0, 0);
-	// ASCII fast path; stops at `bits == 0` (CESU-8 boundary)
+	// fast path; always exits at `bits == 0`
 	loop {
 		for chunk in bytes[at..].as_chunks::<16>().0 {
 			let d = chunk.map(|b| DECODE[b as usize]);
@@ -160,12 +156,10 @@ pub(crate) fn decode(s: &JsStr) -> Vec<u8> {
 
 /// Decodes Base64 digits from a byte stream and appends the bytes to `out`.
 ///
-/// Each item in `chars` is either an ASCII byte or the low 8 bits of a UTF-16
-/// code unit. Valid 6-bit digits are accumulated in order, and a full byte is
-/// pushed to `out` whenever at least 8 bits are buffered.
-///
-/// Stops on [`STOP`] (`'='`), skips bytes mapped to [`SKIP`], and discards any
-/// remaining bits fewer than 8 at the end of the iterator.
+/// Collects valid 6-bit ASCII digits and pushes a byte to `out` each time 8
+/// or more bits are ready. Stops at [`STOP`] (`'='`), ignores [`SKIP`] bytes
+/// (including non-ASCII bytes `>= 0x80`), and drops fewer than 8 leftover
+/// bits at the end.
 fn decode_tail(chars: impl Iterator<Item = u8>, out: &mut Vec<u8>) {
 	let (mut acc, mut bits) = (0u32, 0);
 	for c in chars {
@@ -189,11 +183,11 @@ fn decode_tail(chars: impl Iterator<Item = u8>, out: &mut Vec<u8>) {
 mod tests {
 	use super::*;
 
-	/// Simple reference decoder matching Node.js `Buffer.from(s, 'base64')`.
+	/// Reference decoder matching `base64clean` (`buffer`) and `toByteArray`
+	/// (`base64-js`).
 	///
-	/// Processes every UTF-16 code unit directly without lookup tables or fast
-	/// paths, using only the low 8 bits (`unit as u8`) of each unit. Tests compare
-	/// the optimized [`decode`] against this function.
+	/// Works directly on UTF-16 code units with no lookup table or fast path so
+	/// tests can check [`decode`] independently.
 	fn decode_ref(s: &JsStr) -> Vec<u8> {
 		let digit = |unit: u16| match u8::try_from(unit).ok()? {
 			c @ b'A'..=b'Z' => Some(c - b'A'),
@@ -231,11 +225,10 @@ mod tests {
 		bytes
 	}
 
-	/// Verifies [`encode`] against RFC 4648 Section 10 test vectors and a
-	/// 256-byte input containing every byte value (`0..=255`) from Node.js.
+	/// Verifies [`encode`] against RFC 4648 Section 10 vectors and all byte
+	/// values (`0..=255`).
 	#[test]
 	fn encode_vectors() {
-		// RFC 4648 section 10
 		let cases: &[(&[u8], &str)] = &[
 			(b"", ""),
 			(b"f", "Zg=="),
@@ -250,8 +243,7 @@ mod tests {
 			encode(raw, &mut out);
 			assert_eq!(*out, *expected, "{raw:?}");
 		}
-		// every byte value; from Node:
-		// Buffer.from([...Array(256).keys()]).toString('base64')
+		// 0..=255
 		const ALL: &str = "\
 			AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEy\
 			MzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2Rl\
@@ -265,19 +257,15 @@ mod tests {
 		assert_eq!(*out, *ALL);
 	}
 
-	/// Verifies both [`decode`] and [`decode_ref`] against fixed Node.js test
-	/// vectors.
-	///
-	/// Covers standard padding, missing or partial padding, incomplete trailing
-	/// bits, stopping at the first `=`, mixed standard and URL-safe alphabets,
-	/// ignored ASCII characters, non-ASCII UTF-16 low-byte truncation, surrogate
-	/// pairs, and lone surrogates.
+	/// Verifies [`decode`] and [`decode_ref`] against fixed npm `buffer`
+	/// vectors: padding, trailing bits, early `=`, mixed alphabets, ignored
+	/// ASCII/non-ASCII characters, emoji, and lone surrogates.
 	#[test]
 	fn decode_vectors() {
 		let cases: &[(&str, &[u8])] = &[
 			("", &[]),
 			("Zg==", &[102]),
-			// missing or partial padding
+			// partial/no padding
 			("Zg=", &[102]),
 			("Zg", &[102]),
 			// dangling 6 bits
@@ -290,7 +278,7 @@ mod tests {
 			("YQ=AAAA", &[97]),
 			("A=B", &[]),
 			("====", &[]),
-			// URL-safe and standard alphabets mix
+			// mixed standard and URL-safe
 			("-_8", &[251, 255]),
 			("+/8", &[251, 255]),
 			("-_+/", &[251, 255, 191]),
@@ -316,7 +304,7 @@ mod tests {
 			assert_eq!(decode(&s), expected, "{input:?}");
 			assert_eq!(decode_ref(&s), expected, "reference: {input:?}");
 		}
-		// lone surrogates between `QUFB`s; from Node with `\uD841` etc.
+		// lone surrogates
 		let cases: &[(&[u16], &[u8])] = &[
 			(&[0xD841, 0xD842], &[65, 65, 65, 65, 65, 65]),
 			(&[0xDC41, 0xD842, 0xD83D], &[65, 65, 65, 65, 65, 65]),
@@ -330,16 +318,11 @@ mod tests {
 		}
 	}
 
-	/// Tests transitions between the 16-byte fast path, 4-byte fast path,
-	/// ASCII skip loop, and [`decode_tail`].
-	///
-	/// Inserts whitespace, punctuation, `=`, non-ASCII characters, lone
-	/// surrogates, and a surrogate pair at every byte index (`0..=48`) of a
-	/// 48-digit valid Base64 string, checking that [`decode`] matches
-	/// [`decode_ref`].
+	/// Inserts whitespace, punctuation, `=`, non-ASCII, and surrogates at every
+	/// position (`0..=48`) of a 48-digit Base64 string to test fast-path and
+	/// [`decode_tail`] transitions against [`decode_ref`].
 	#[test]
 	fn fast_path_boundaries() {
-		// 48 digits: three 16-digit chunks, no padding
 		let raw: Vec<u8> = (0..36).map(|i| (i * 73 + 5) as u8).collect();
 		let mut base = JsString::new();
 		encode(&raw, &mut base);
@@ -351,13 +334,13 @@ mod tests {
 			&[0x20, 0x20, 0x20, 0x20], // 4 junk bytes
 			&[0x21],                   // `!`
 			&[0x3D],                   // `=`
-			&[0x00E9],                 // `é` -> junk low byte
-			&[0x0141],                 // `Ł` -> `A`
-			&[0x013D],                 // `Ľ` -> `=`
+			&[0x00E9],                 // `é`
+			&[0x0141],                 // `Ł`
+			&[0x013D],                 // `Ľ`
 			&[0x3D3D],                 // `㴽`
-			&[0xD841],                 // lone high surrogate -> `A`
-			&[0xDC2B],                 // lone low surrogate -> `+`
-			&[0xD83D, 0xDE00],         // `😀` -> `=`
+			&[0xD841],                 // lone high surrogate
+			&[0xDC2B],                 // lone low surrogate
+			&[0xD83D, 0xDE00],         // `😀`
 		];
 		for at in 0..=base.len() {
 			for &units in disruptors {
@@ -369,17 +352,11 @@ mod tests {
 		}
 	}
 
-	/// Verifies output lengths and encode-decode round trips across consecutive
-	/// input sizes.
-	///
-	/// Checks:
-	/// - Unpadded Base64 digit strings of lengths `0..=70` decode to `len * 6 / 8`
-	///   bytes and match [`decode_ref`].
-	/// - Raw byte slices of lengths `0..=128` encode to `ceil(len / 3) * 4`
-	///   bytes and decode back to the original bytes.
+	/// Checks decoded lengths (`len * 6 / 8`) for unpadded digit strings of
+	/// length `0..=70`, and [`encode`]/[`decode`] round trips for `0..=128`
+	/// raw bytes.
 	#[test]
 	fn decode_lengths() {
-		// digits only: every 4 -> 3 bytes, dangling 6 bits dropped
 		for len in 0..=70 {
 			let s: String = DIGITS.iter().cycle().take(len).map(|&b| b as char).collect();
 			let s = JsStr::from_utf8(&s);
@@ -396,15 +373,11 @@ mod tests {
 		}
 	}
 
-	/// Compares [`decode`] against [`decode_ref`] on 10,000 pseudo-random inputs.
-	///
-	/// Uses a fixed `xorshift64` seed so failures are reproducible. Each input
-	/// contains mostly valid Base64 digits (~90%) mixed with edge-case units
-	/// (~10%, such as `=`, whitespace, URL-safe digits, non-ASCII units, and
-	/// surrogates) so tests exercise both the ASCII fast paths and tail fallback.
+	/// Compares [`decode`] against [`decode_ref`] on 10,000 seeded random inputs
+	/// (~90% valid digits, ~10% edge cases like `=`, whitespace, URL-safe
+	/// digits, non-ASCII, and surrogates).
 	#[test]
 	fn random_differential() {
-		// xorshift64; fixed seed for reproducible failures
 		let mut state = 0x9E37_79B9_7F4A_7C15u64;
 		let mut next = move || {
 			state ^= state << 13;
@@ -432,7 +405,6 @@ mod tests {
 			let mut s = JsString::new();
 			for _ in 0..len {
 				let r = next();
-				// mostly digits so decoding reaches the fast paths
 				if r % 100 < 90 {
 					s.push_unit(u16::from(DIGITS[(r >> 8) as usize % 64]));
 				} else {
@@ -444,8 +416,8 @@ mod tests {
 		}
 	}
 
-	/// Verifies that [`encode`] appends without modifying existing buffer
-	/// contents and emits only valid Base64 alphabet or `=` bytes.
+	/// Verifies that [`encode`] appends without modifying existing bytes in
+	/// `out` and emits only valid Base64 digits or `=`.
 	#[test]
 	fn encode_appends() {
 		for prefix in ["", "head:", "Ł😀"] {

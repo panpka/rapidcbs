@@ -140,9 +140,9 @@ pub(crate) fn decode(s: &JsStr) -> Vec<u8> {
 			written += 3;
 			at += 4;
 		}
-		// skip ignored ASCII between groups
+		// skip ignored bytes between groups; non-ASCII bytes are all `SKIP`
 		let start = at;
-		while at < len && bytes[at] < 0x80 && DECODE[bytes[at] as usize] == SKIP {
+		while at < len && DECODE[bytes[at] as usize] == SKIP {
 			at += 1;
 		}
 		if at == start {
@@ -154,13 +154,7 @@ pub(crate) fn decode(s: &JsStr) -> Vec<u8> {
 	if at == len || bytes[at] == b'=' {
 		return out;
 	}
-	let rest = &s[at..];
-	if rest.as_bytes().is_ascii() {
-		decode_tail(rest.as_bytes().iter().copied(), &mut out);
-	} else {
-		// Node reads only the low byte of each UTF-16 unit
-		decode_tail(rest.units().map(|unit| unit as u8), &mut out);
-	}
+	decode_tail(bytes[at..].iter().copied(), &mut out);
 	out
 }
 
@@ -201,25 +195,38 @@ mod tests {
 	/// paths, using only the low 8 bits (`unit as u8`) of each unit. Tests compare
 	/// the optimized [`decode`] against this function.
 	fn decode_ref(s: &JsStr) -> Vec<u8> {
+		let digit = |unit: u16| match u8::try_from(unit).ok()? {
+			c @ b'A'..=b'Z' => Some(c - b'A'),
+			c @ b'a'..=b'z' => Some(c - b'a' + 26),
+			c @ b'0'..=b'9' => Some(c - b'0' + 52),
+			b'+' | b'-' => Some(62),
+			b'/' | b'_' => Some(63),
+			_ => None,
+		};
+		// base64clean
+		let d: Vec<u32> = s
+			.units()
+			.take_while(|&unit| unit != u16::from(b'='))
+			.filter_map(digit)
+			.map(u32::from)
+			.collect();
+		if d.len() < 2 {
+			return Vec::new();
+		}
+		// toByteArray
 		let mut bytes = Vec::new();
-		let (mut acc, mut bits) = (0u32, 0);
-		for unit in s.units() {
-			let c = unit as u8;
-			let digit = match c {
-				b'A'..=b'Z' => c - b'A',
-				b'a'..=b'z' => c - b'a' + 26,
-				b'0'..=b'9' => c - b'0' + 52,
-				b'+' | b'-' => 62,
-				b'/' | b'_' => 63,
-				b'=' => break,
-				_ => continue,
-			};
-			acc = (acc << 6 | u32::from(digit)) & 0xFFF;
-			bits += 6;
-			if bits >= 8 {
-				bits -= 8;
-				bytes.push((acc >> bits) as u8);
+		let (groups, tail) = d.as_chunks::<4>();
+		for &[a, b, c, d] in groups {
+			let n = a << 18 | b << 12 | c << 6 | d;
+			bytes.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
+		}
+		match *tail {
+			[a, b] => bytes.push((a << 2 | b >> 4) as u8),
+			[a, b, c] => {
+				let n = a << 10 | b << 4 | c >> 2;
+				bytes.extend_from_slice(&[(n >> 8) as u8, n as u8]);
 			}
+			_ => {}
 		}
 		bytes
 	}
@@ -292,14 +299,17 @@ mod tests {
 			(" Z m 9 v ", &[102, 111, 111]),
 			("!Zm9v!", &[102, 111, 111]),
 			("Zm\tlv", &[102, 105, 111]),
-			// non-ASCII: low byte of each unit (`Ł` = U+0141 -> `A`)
-			("QUFBŁłŃń", &[65, 65, 65, 0, 16, 131]),
-			// `Ľ` = U+013D -> `=`
-			("ŁłĽŃ", &[0]),
-			// `é` = U+00E9 -> junk
+			// non-ASCII (low bytes `A` / `=`, emoji)
+			("QUFBŁłŃń", &[65, 65, 65]),
+			("QUŁFB", &[65, 65, 65]),
+			("ŁłĽŃ", &[]),
+			("QUĽFB", &[65, 65, 65]),
+			("Q㴽UFB", &[65, 65, 65]),
+			("QUFBQUĽĽQUFB", &[65, 65, 65, 65, 68, 20, 20]),
 			("Zm9vé", &[102, 111, 111]),
-			// `😀` = D83D DE00 -> `=`
-			("QUFB😀QUFB", &[65, 65, 65]),
+			("QUFB😀QUFB", &[65, 65, 65, 65, 65, 65]),
+			// issue #18
+			("{\"😀\":{\"a\":\"00\"", &[107, 77]),
 		];
 		for &(input, expected) in cases {
 			let s = JsStr::from_utf8(input);
@@ -308,8 +318,8 @@ mod tests {
 		}
 		// lone surrogates between `QUFB`s; from Node with `\uD841` etc.
 		let cases: &[(&[u16], &[u8])] = &[
-			(&[0xD841, 0xD842], &[65, 65, 65, 0, 20, 20, 20]),
-			(&[0xDC41, 0xD842, 0xD83D], &[65, 65, 65, 0]),
+			(&[0xD841, 0xD842], &[65, 65, 65, 65, 65, 65]),
+			(&[0xDC41, 0xD842, 0xD83D], &[65, 65, 65, 65, 65, 65]),
 		];
 		for &(units, expected) in cases {
 			let mut s = JsString::from("QUFB");
@@ -344,6 +354,7 @@ mod tests {
 			&[0x00E9],                 // `é` -> junk low byte
 			&[0x0141],                 // `Ł` -> `A`
 			&[0x013D],                 // `Ľ` -> `=`
+			&[0x3D3D],                 // `㴽`
 			&[0xD841],                 // lone high surrogate -> `A`
 			&[0xDC2B],                 // lone low surrogate -> `+`
 			&[0xD83D, 0xDE00],         // `😀` -> `=`
@@ -411,6 +422,7 @@ mod tests {
 			&[0x00E9],         // `é`
 			&[0x0141],         // `Ł`
 			&[0x013D],         // `Ľ`
+			&[0x3D3D],         // `㴽`
 			&[0xD841],         // lone high surrogate
 			&[0xDC2B],         // lone low surrogate
 			&[0xD83D, 0xDE00], // `😀`

@@ -27,7 +27,7 @@ thiserror = { version = "2.0.21" }
 [package]
 name = "pka-rapidcbs"
 description = "Extremely fast RisuAI CBS (Curly Braced Syntax) template engine"
-include = ["/src", "/CHANGELOG.md", "/LICENSE.txt", "/README.md"]
+include = ["/src", "/LICENSE.txt", "/README.md"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

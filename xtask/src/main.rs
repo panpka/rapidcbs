@@ -36,6 +36,7 @@ Tasks:
 	ci       Check formatting, lint, test, and msrv (what CI runs)
 	run FILE Render a CBS file
 	fuzz [S] Fuzz against the original risuChatParser for S seconds (nightly)
+	miri     Run library tests under Miri (nightly)
 	bench    Benchmark against the original risuChatParser
 	help     Show this message
 ";
@@ -50,6 +51,7 @@ fn main() -> ExitCode {
 		Some("ci") => ci(),
 		Some("run") => env::args().nth(2).ok_or("missing FILE".into()).and_then(run),
 		Some("fuzz") => fuzz(env::args().nth(2)),
+		Some("miri") => miri(env::args().skip(2)),
 		Some("bench") => bench(),
 		None | Some("help" | "-h" | "--help") => {
 			print!("{HELP}");
@@ -183,6 +185,18 @@ fn fuzz(secs: Option<String>) -> Result {
 	}
 	// `+nightly` needs the rustup proxy, not `$CARGO`
 	exec("cargo", &args)
+}
+
+fn miri(extra: impl Iterator<Item = String>) -> Result {
+	let mut args: Vec<String> = Vec::new();
+	let nightly = env::var("RUSTUP_TOOLCHAIN").is_ok_and(|t| t.starts_with("nightly"));
+	if !nightly {
+		args.push("+nightly".into());
+	}
+	args.extend(["miri", "test", "--package", "pka-rapidcbs"].map(String::from));
+	args.extend(extra);
+	let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+	exec("cargo", &refs)
 }
 
 fn bench() -> Result {

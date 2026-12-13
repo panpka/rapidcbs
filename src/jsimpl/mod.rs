@@ -501,6 +501,9 @@ mod tests {
 	/// Longest exhaustive [`NUM_SYNTAX`] string; shorter under Miri.
 	const SHORT_LEN: usize = if cfg!(miri) { 2 } else { 3 };
 
+	/// Step across `0..=u16::MAX` in `character_classes_match_spec`; coarser under Miri.
+	const UNIT_STEP: usize = if cfg!(miri) { 257 } else { 1 };
+
 	/// Number-syntax characters for the exhaustive short-string test.
 	const NUM_SYNTAX: &[char] = &['0', '1', '.', 'e', 'x', 'b', '+', '-', ' '];
 
@@ -2430,7 +2433,11 @@ mod tests {
 	/// [`is_ascii_whitespace`] over all `u16` code units and ASCII bytes.
 	#[test]
 	fn character_classes_match_spec() {
-		for unit in 0..=u16::MAX {
+		let units = (0..=u16::MAX)
+			.step_by(UNIT_STEP)
+			.chain(JS_WHITESPACE.iter().copied())
+			.chain([0x0085]);
+		for unit in units {
 			assert_eq!(is_whitespace(unit), JS_WHITESPACE.contains(&unit), "{unit:#x}");
 			let terminator = matches!(unit, 0x0A | 0x0D | 0x2028 | 0x2029);
 			assert_eq!(is_line_terminator(unit), terminator, "{unit:#x}");

@@ -183,6 +183,9 @@ fn decode_tail(chars: impl Iterator<Item = u8>, out: &mut Vec<u8>) {
 mod tests {
 	use super::*;
 
+	/// Random-test iterations; fewer under Miri.
+	const ITERATIONS: usize = if cfg!(miri) { 100 } else { 10_000 };
+
 	/// Reference decoder matching `base64clean` (`buffer`) and `toByteArray`
 	/// (`base64-js`).
 	///
@@ -373,9 +376,9 @@ mod tests {
 		}
 	}
 
-	/// Compares [`decode`] against [`decode_ref`] on 10,000 seeded random inputs
-	/// (~90% valid digits, ~10% edge cases like `=`, whitespace, URL-safe
-	/// digits, non-ASCII, and surrogates).
+	/// Compares [`decode`] against [`decode_ref`] on [`ITERATIONS`] seeded
+	/// random inputs (~90% valid digits, ~10% edge cases like `=`, whitespace,
+	/// URL-safe digits, non-ASCII, and surrogates).
 	#[test]
 	fn random_differential() {
 		let mut state = 0x9E37_79B9_7F4A_7C15u64;
@@ -400,7 +403,7 @@ mod tests {
 			&[0xDC2B],         // lone low surrogate
 			&[0xD83D, 0xDE00], // `😀`
 		];
-		for _ in 0..10_000 {
+		for _ in 0..ITERATIONS {
 			let len = next() % 81;
 			let mut s = JsString::new();
 			for _ in 0..len {

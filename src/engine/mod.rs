@@ -27,7 +27,7 @@ pub fn render<'src>(
 	let mut out = JsString::with_capacity(src.len());
 	out.push_str(head);
 	let state = State::new(opt, ctx, Buffer::new(&mut out));
-	let mut frame = Frame::new(Cow::Borrowed(tail), state.buf.scope_depth(), 0);
+	let mut frame = Frame::new(Cow::Borrowed(tail), false, state.buf.scope_depth(), 0);
 	frame.funcs = state.funcs.fork();
 	exec(state, frame)?;
 	Ok(Cow::Owned(out))
@@ -51,6 +51,7 @@ fn exec<'eng>(mut state: State<'eng>, mut frame: Frame<'eng>) -> Result<()> {
 				if frame.prompt {
 					state.leave_prompt(&mut caller);
 				}
+				state.buf.close_frame(&frame);
 				frame = caller;
 			}
 			Err(Error::Throw) if state.nested() => {
@@ -101,7 +102,7 @@ fn unwind<'eng>(
 		if frame.prompt {
 			let tag = state.leave_prompt(&mut caller);
 			let tag = tag.expect("kept with `render_throw`");
-			state.buf.restore_tag(frame.base(), frame.depth(), &tag);
+			state.buf.restore_tag(frame.origin(), frame.depth(), &tag);
 			return caller;
 		}
 		frame = caller;
@@ -257,4 +258,12 @@ fn eval<'eng>(
 	// output size + work a builtin charged
 	state.spend(len + (before - left))?;
 	Ok(None)
+}
+
+fn ends_with_lead(s: &JsStr) -> bool {
+	matches!(s.as_bytes().last_chunk::<3>(), Some([0xED, 0xA0..=0xAF, _]))
+}
+
+fn starts_with_trail(s: &JsStr) -> bool {
+	matches!(s.as_bytes().first_chunk::<3>(), Some([0xED, 0xB0..=0xBF, _]))
 }

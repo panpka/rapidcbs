@@ -66,17 +66,22 @@ pub(super) fn upper(mut args: Args, out: &mut JsString) -> Option<Eval<'static>>
 
 pub(super) fn capitalize(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
 	let text = args.next()?;
-	out.reserve(text.len());
-	if text.as_bytes().is_ascii() {
-		out.push_str(text);
-		if let Some(first) = out.as_mut_vec().first_mut() {
-			*first = first.to_ascii_uppercase();
-		}
+	let Some(first) = text.code_points().next() else {
 		return Some(Eval::Scratch);
+	};
+	out.reserve(text.len());
+	match first {
+		Ok(c) if c.is_ascii() => {
+			out.push_char(c.to_ascii_uppercase());
+			out.push_str(&text[1..]);
+		}
+		Ok(c) if (c as u32) <= 0xFFFF => {
+			c.to_uppercase().for_each(|u| out.push_char(u));
+			out.push_str(&text[c.len_utf8()..]);
+		}
+		// astral / lone surrogate -> no change
+		_ => out.push_str(text),
 	}
-	let first = text.char_at(0.0);
-	first.push_uppercase(out);
-	out.push_str(&text[first.len()..]);
 	Some(Eval::Scratch)
 }
 

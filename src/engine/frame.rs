@@ -14,12 +14,18 @@ pub(super) struct Frame<'src> {
 	pub(super) pure: bool,
 	pub(super) skip: bool,
 	pub(super) prompt: bool,
+	guarded: bool,
 	depth: u32,
 	base: u32,
 }
 
 impl<'src> Frame<'src> {
-	pub(super) fn new(source: Cow<'src, JsStr>, depth: usize, base: usize) -> Self {
+	pub(super) fn new(
+		source: Cow<'src, JsStr>,
+		guarded: bool,
+		depth: usize,
+		base: usize,
+	) -> Self {
 		let source = match source {
 			Cow::Borrowed(s) => lexer::expand_tavern_macros(s),
 			Cow::Owned(s) => match lexer::expand_tavern_macros(&s) {
@@ -36,6 +42,7 @@ impl<'src> Frame<'src> {
 			pure: false,
 			skip: false,
 			prompt: false,
+			guarded,
 			depth: u32::try_from(depth).expect("output too long"),
 			base: u32::try_from(base).expect("output too long"),
 		}
@@ -53,6 +60,10 @@ impl<'src> Frame<'src> {
 		self.base as usize
 	}
 
+	pub(super) fn origin(&self) -> usize {
+		self.base as usize - usize::from(self.guarded)
+	}
+
 	pub(super) fn inject(&mut self, text: &JsStr) -> bool {
 		let len = text.len();
 		if len == 0 {
@@ -64,12 +75,19 @@ impl<'src> Frame<'src> {
 		{
 			let to = at - len;
 			let start = source.floor_unit_boundary(to);
-			// fill split CESU-8 unit with spaces
-			let bytes = source.as_mut_vec();
-			bytes[start..to].fill(b' ');
-			bytes[to..at].copy_from_slice(text.as_bytes());
-			self.cursor = to as u32;
-			return true;
+			let joins_right =
+				super::ends_with_lead(text) && super::starts_with_trail(&source[at..]);
+			let joins_left = start == to
+				&& super::ends_with_lead(&source[..to])
+				&& super::starts_with_trail(text);
+			if !joins_right && !joins_left {
+				// fill split unit with spaces
+				let bytes = source.as_mut_vec();
+				bytes[start..to].fill(b' ');
+				bytes[to..at].copy_from_slice(text.as_bytes());
+				self.cursor = to as u32;
+				return true;
+			}
 		}
 		let rest = &self.source[at..];
 		let unread = len + rest.len();

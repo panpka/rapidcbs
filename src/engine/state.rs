@@ -66,8 +66,7 @@ impl<'eng> State<'eng> {
 			return Ok(None);
 		}
 		let tag = compat.render_throw.then(|| self.buf.tag_body(start).to_owned());
-		self.buf.clear_tag(start);
-		let mut callee = Frame::new(Cow::Owned(source), self.buf.scope_depth(), start);
+		let mut callee = self.buf.open_frame(Cow::Owned(source), start);
 		self.spend(callee.len())?;
 		// outer table rests in the sleeping caller
 		mem::swap(&mut self.funcs, &mut frame.funcs);
@@ -114,7 +113,7 @@ impl<'eng> Buffer<'eng> {
 	}
 
 	pub(super) fn push<S: AsRef<JsStr> + ?Sized>(&mut self, text: &S) {
-		self.output.as_mut_vec().extend_from_slice(text.as_ref().as_bytes());
+		self.output.push_str(text.as_ref());
 	}
 
 	pub(super) fn erase(&mut self, start: usize, depth: usize, base: usize, word: bool) {
@@ -203,6 +202,13 @@ impl<'eng> Buffer<'eng> {
 	}
 
 	pub(super) fn open_block(&mut self, start: usize, block: Block) {
+		if start < self.output.len() {
+			// keep `}}` to stop head + body merge
+			self.output.push_str("}}");
+		} else if super::ends_with_lead(self.output) {
+			// lead + headless -> 1-byte guard
+			self.output.push_str("\0");
+		}
 		let body = self.output.len();
 		self.scopes.push(Scope::Block { block, start, body });
 	}
@@ -220,7 +226,8 @@ impl<'eng> Buffer<'eng> {
 	}
 
 	pub(super) fn block_head(&self, start: usize, body: usize) -> &JsStr {
-		&self.output[start + 2..body]
+		debug_assert!(body >= start + 4 && &self.output[body - 2..body] == "}}");
+		&self.output[start + 2..body - 2]
 	}
 
 	pub(super) fn block_body(&self, body: usize) -> &JsStr {
@@ -236,6 +243,28 @@ impl<'eng> Buffer<'eng> {
 
 	pub(super) fn crop_block(&mut self, start: usize, body: usize, range: Range<usize>) {
 		self.crop(start, body + range.start..body + range.end);
+	}
+
+	pub(super) fn open_frame<'src>(
+		&mut self,
+		source: Cow<'src, JsStr>,
+		start: usize,
+	) -> Frame<'src> {
+		self.output.truncate(start);
+		let guarded = super::ends_with_lead(self.output);
+		if guarded {
+			self.output.push_str("\0");
+		}
+		Frame::new(source, guarded, self.scopes.len(), self.output.len())
+	}
+
+	pub(super) fn close_frame(&mut self, frame: &Frame<'_>) {
+		let origin = frame.origin();
+		let base = frame.base();
+		if origin < base {
+			debug_assert_eq!(self.output.as_bytes().get(origin), Some(&0));
+			self.output.replace_range(origin..base, "");
+		}
 	}
 
 	pub(super) fn unwind_frame(&mut self, depth: usize, limited: bool) {

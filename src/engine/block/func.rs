@@ -26,8 +26,7 @@ pub(crate) fn call<'eng>(
 		state.buf.push("}}"); // keep as text
 		return Ok(None);
 	};
-	let mut frame = Frame::new(Cow::Owned(source), state.buf.scope_depth(), start);
-	state.buf.clear_tag(start);
+	let mut frame = state.buf.open_frame(Cow::Owned(source), start);
 	state.spend(frame.len())?;
 	state.funcs.count_call();
 	frame.funcs = state.funcs.fork();

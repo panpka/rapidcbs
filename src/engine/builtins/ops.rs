@@ -476,22 +476,22 @@ fn eval_expr(ctx: &Context, text: &JsStr) -> Option<f64> {
 		return eval_flat(ctx, text);
 	};
 	let mut out = JsString::with_capacity(text.len());
-	out.push_str(&text[..first]);
-	// `groups` holds open `(` offsets in `out`
+	out.push_str(&text[..first + 1]);
+	// offsets after each `(` in `out`
 	let mut groups = Stack::<usize, 8>::new(0);
 	groups.push(out.len());
 	let mut from = first + 1;
 	for off in memchr::memchr2_iter(b'(', b')', &text.as_bytes()[first + 1..]) {
 		let at = first + 1 + off;
 		if text.as_bytes()[at] == b'(' {
-			out.push_str(&text[from..at]);
+			out.push_str(&text[from..at + 1]);
 			groups.push(out.len());
 		} else {
 			// unmatched `)` stays as text
 			let Some(start) = groups.pop() else { continue };
 			out.push_str(&text[from..at]);
 			let result = eval_flat(ctx, &out[start..]);
-			out.truncate(start);
+			out.truncate(start - 1);
 			match result {
 				Some(x) => jsimpl::push_number(&mut out, x),
 				None => out.push_str("undefined"),
@@ -500,82 +500,85 @@ fn eval_expr(ctx: &Context, text: &JsStr) -> Option<f64> {
 		from = at + 1;
 	}
 	out.push_str(&text[from..]);
+	while let Some(start) = groups.pop() {
+		debug_assert_eq!(out.as_bytes()[start - 1], b'(');
+		out.replace_range(start - 1..start, "");
+	}
 	eval_flat(ctx, &out)
 }
 
 fn eval_flat(ctx: &Context, text: &JsStr) -> Option<f64> {
 	let bytes = text.as_bytes();
 	let mut passes = 0;
+	let mut has_ws = false;
 	for (i, &b) in bytes.iter().enumerate() {
-		let next = bytes.get(i + 1).copied();
-		passes |= match b {
-			b'$' => CHAT_VAR,
-			b'@' => GLOBAL_VAR,
-			b'&' if next == Some(b'&') => OPERATORS[0].0,
-			b'|' if next == Some(b'|') => OPERATORS[1].0,
-			b'<' if next == Some(b'=') => OPERATORS[2].0,
-			b'>' if next == Some(b'=') => OPERATORS[3].0,
-			b'=' if next == Some(b'=') => OPERATORS[4].0,
-			b'!' if next == Some(b'=') => OPERATORS[5].0,
-			b'n' | b'N'
-				if bytes.get(i..i + 4).is_some_and(|w| w.eq_ignore_ascii_case(b"null")) =>
-			{
-				NULL
-			}
+		has_ws |= b >= 0x80 || jsimpl::is_ascii_whitespace(b);
+		passes |= match bytes[i..] {
+			[b'$', ..] => CHAT_VAR,
+			[b'@', ..] => GLOBAL_VAR,
+			[b'&', b'&', ..] => OPERATORS[0].0,
+			[b'|', b'|', ..] => OPERATORS[1].0,
+			[b'<', b'=', ..] => OPERATORS[2].0,
+			[b'>', b'=', ..] => OPERATORS[3].0,
+			[b'=', b'=', ..] => OPERATORS[4].0,
+			[b'!', b'=', ..] => OPERATORS[5].0,
+			[b'n' | b'N', b'u' | b'U', b'l' | b'L', b'l' | b'L', ..] => NULL,
 			_ => 0,
 		};
 	}
-	let passes = passes; // remove mutable
-	if passes == 0 {
-		return eval_rpn(text);
-	}
 	let mut text = Cow::Borrowed(text);
-	if passes & CHAT_VAR != 0 {
-		text = Cow::Owned(replace_vars(&text, b'$', |key| ctx.vars.local(key)));
-	}
-	if passes & GLOBAL_VAR != 0 {
-		text = Cow::Owned(replace_vars(&text, b'@', |key| ctx.vars.global(key)));
-	}
-	for (pass, from, to) in OPERATORS {
-		if passes & pass != 0 {
-			text = Cow::Owned(text.replace_all(from, to));
+	if passes != 0 {
+		if passes & CHAT_VAR != 0 {
+			text = Cow::Owned(replace_vars(&text, b'$', |k| ctx.vars.local(k)));
+		}
+		if passes & GLOBAL_VAR != 0 {
+			text = Cow::Owned(replace_vars(&text, b'@', |k| ctx.vars.global(k)));
+		}
+		for (pass, from, to) in OPERATORS {
+			if passes & pass != 0 {
+				text = Cow::Owned(text.replace_all(from, to));
+			}
+		}
+		if passes & NULL != 0 {
+			text = Cow::Owned(replace_null(&text));
 		}
 	}
-	if passes & NULL != 0 {
-		text = Cow::Owned(replace_null(&text));
-	}
-	eval_rpn(&text)
-}
-
-fn eval_rpn(text: &JsStr) -> Option<f64> {
-	let mut stripped = JsString::with_capacity(text.len());
-	for unit in text.units() {
-		if !jsimpl::is_whitespace(unit) {
-			stripped.push_unit(unit);
+	if has_ws {
+		let mut stripped = JsString::with_capacity(text.len());
+		for unit in text.units() {
+			if !jsimpl::is_whitespace(unit) {
+				stripped.push_unit(unit);
+			}
 		}
+		text = Cow::Owned(stripped);
 	}
-	let mut c = Calc::new();
+	let bytes = text.as_bytes();
 	let mut ops = Stack::new(0);
-	// byte offsets in CESU-8
-	let (mut start, mut at, mut prev) = (0, 0, None);
-	for unit in stripped.units() {
-		let len = match unit {
-			0..0x80 => 1,
-			0x80..0x800 => 2,
-			_ => 3,
+	let mut c = Calc::new();
+	let (mut start, mut at, mut allow_unary) = (0, 0, true);
+	while at < bytes.len() {
+		let (len, unit) = match bytes[at..] {
+			[b @ ..0x80, ..] => (1, u16::from(b)),
+			[0xE2, 0x89, 0xA0, ..] => (3, 0x2260), // ≠
+			[0xE2, 0x89, 0xA4, ..] => (3, 0x2264), // ≤
+			[0xE2, 0x89, 0xA5, ..] => (3, 0x2265), // ≥
+			[0x80..0xE0, ..] => (2, 0),
+			[0xE0..0xF0, ..] => (3, 0),
+			_ => (4, 0),
 		};
-		// unary `-` after op or `(`
-		let sign =
-			unit == 0x2D && prev.is_none_or(|p| precedence(p).is_some() || p == 0x28);
-		if !sign && let Some(prec) = precedence(unit) {
-			push_val(&stripped[start..at], 0, &mut ops, &mut c);
+		let prec = precedence(unit);
+		// unary `-` at start, or after op / `(`
+		if let Some(prec) = prec
+			&& !(unit == 0x2D && allow_unary)
+		{
+			push_val(&text[start..at], 0, &mut ops, &mut c);
 			push_op(unit, prec, 0, &mut ops, &mut c);
 			start = at + len;
 		}
+		allow_unary = prec.is_some() || unit == 0x28;
 		at += len;
-		prev = Some(unit);
 	}
-	push_val(&stripped[start..], 0, &mut ops, &mut c);
+	push_val(&text[start..], 0, &mut ops, &mut c);
 	while let Some(op) = ops.pop() {
 		c.op(op);
 	}

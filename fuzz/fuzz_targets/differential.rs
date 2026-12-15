@@ -25,8 +25,8 @@ fuzz_target!(|input: Input| {
 		// bounds the work the original would do too
 		budget: Budget { depth: 64, alloc: 64 << 10 },
 	};
-	let js_source = JsStr::from_utf8(&source);
-	let Ok(actual) = render(&js_source, &options, &mut context()) else {
+	let js_source = JsStr::from_str(&source);
+	let Ok(actual) = render(js_source, &options, &mut context()) else {
 		return;
 	};
 	let mut worker = WORKER.lock().unwrap();
@@ -39,7 +39,7 @@ fuzz_target!(|input: Input| {
 		Err(e) if e.to_string() == "worker exited" => return drop(worker.take()),
 		Err(e) => panic!("risuChatParser: {e}"),
 	};
-	if !actual.units().eq(expected.0.iter().copied()) {
+	if !actual.code_units().eq(expected.0.iter().copied()) {
 		panic!(
 			"{source:?} {mode:?}\n  rcbs: {:?}\n  risu: {:?}",
 			actual,

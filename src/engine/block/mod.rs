@@ -309,7 +309,7 @@ fn scan_skip(
 }
 
 fn trim_indent_into(body: &JsStr, out: &mut JsString) -> Range<usize> {
-	out.as_mut_vec().reserve(body.len());
+	out.reserve(body.len());
 	for (i, line) in body.trim().split("\n").enumerate() {
 		if i > 0 {
 			out.push_str("\n");
@@ -322,7 +322,7 @@ fn trim_indent_into(body: &JsStr, out: &mut JsString) -> Range<usize> {
 fn display_into(body: &JsStr, out: &mut JsString) {
 	let body = body.trim();
 	let bytes = body.as_bytes();
-	out.as_mut_vec().reserve(bytes.len());
+	out.reserve(bytes.len());
 	let mut from = 0;
 	let mut i = 0;
 	while i + 1 < bytes.len() {
@@ -343,7 +343,7 @@ fn display_into(body: &JsStr, out: &mut JsString) {
 }
 
 fn escape_into(body: &JsStr, out: &mut JsString) {
-	out.as_mut_vec().reserve(body.len());
+	out.reserve(body.len());
 	let mut from = 0;
 	for (at, &b) in body.as_bytes().iter().enumerate() {
 		// Risu PUA escape placeholders
@@ -355,7 +355,7 @@ fn escape_into(body: &JsStr, out: &mut JsString) {
 			_ => continue,
 		};
 		out.push_str(&body[from..at]);
-		out.push_unit(unit);
+		out.push_code_unit(unit);
 		from = at + 1;
 	}
 	out.push_str(&body[from..]);
@@ -363,7 +363,8 @@ fn escape_into(body: &JsStr, out: &mut JsString) {
 
 fn normalize_into(body: &JsStr, out: &mut JsString) {
 	// drop `\n`, `\t`
-	let flat: Vec<u16> = body.trim().units().filter(|&u| u != 0xA && u != 0x9).collect();
+	let flat: Vec<u16> =
+		body.trim().code_units().filter(|&u| u != 0xA && u != 0x9).collect();
 	let hex = |at: usize| {
 		let digits = flat.get(at + 2..at + 6)?;
 		// `\u`
@@ -387,7 +388,7 @@ fn normalize_into(body: &JsStr, out: &mut JsString) {
 			}
 		}
 	}
-	out.as_mut_vec().reserve(decoded.len());
+	out.reserve(decoded.len());
 	let mut units = decoded.into_iter().peekable();
 	while let Some(unit) = units.next() {
 		let next = units.peek().copied();
@@ -395,11 +396,11 @@ fn normalize_into(body: &JsStr, out: &mut JsString) {
 			// JS `.` skips newlines (from `\u000a`)
 			next.filter(|&n| unit == 0x5C && !jsimpl::is_line_terminator(n))
 		else {
-			out.push_unit(unit);
+			out.push_code_unit(unit);
 			continue;
 		};
 		units.next();
-		out.push_unit(match next {
+		out.push_code_unit(match next {
 			0x6E => 0xA, // n
 			0x72 => 0xD, // r
 			0x74 => 0x9, // t

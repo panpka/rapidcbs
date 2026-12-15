@@ -74,15 +74,15 @@ impl<'src> Frame<'src> {
 			&& len <= at
 		{
 			let to = at - len;
-			let start = source.floor_unit_boundary(to);
+			let start = source.floor_code_point_boundary(to);
 			let joins_right =
 				super::ends_with_lead(text) && super::starts_with_trail(&source[at..]);
 			let joins_left = start == to
 				&& super::ends_with_lead(&source[..to])
 				&& super::starts_with_trail(text);
 			if !joins_right && !joins_left {
-				// fill split unit with spaces
-				let bytes = source.as_mut_vec();
+				// SAFETY: `start..to` gets ASCII spaces; `to..at` is valid WTF-8 with no seam merge.
+				let bytes = unsafe { source.as_mut_vec() };
 				bytes[start..to].fill(b' ');
 				bytes[to..at].copy_from_slice(text.as_bytes());
 				self.cursor = to as u32;
@@ -97,7 +97,8 @@ impl<'src> Frame<'src> {
 		// front headroom for future injects
 		let headroom = (unread / 4).min(room);
 		let mut grown = JsString::with_capacity(headroom + unread);
-		grown.as_mut_vec().extend(iter::repeat_n(b' ', headroom));
+		// SAFETY: only ASCII spaces are pushed.
+		unsafe { grown.as_mut_vec() }.extend(iter::repeat_n(b' ', headroom));
 		grown.push_str(text);
 		grown.push_str(rest);
 		self.source = Cow::Owned(grown);

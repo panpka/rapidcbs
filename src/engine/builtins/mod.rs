@@ -195,7 +195,7 @@ impl<'a> Eval<'a> {
 
 impl Eval<'static> {
 	fn bool(b: bool) -> Self {
-		Self::Borrowed(JsStr::lit(if b { "1" } else { "0" }))
+		Self::Borrowed(JsStr::from_str(if b { "1" } else { "0" }))
 	}
 
 	fn num(x: f64) -> Self {
@@ -253,7 +253,7 @@ impl<'a> Args<'a> {
 	}
 
 	fn next_str(&mut self) -> &'a JsStr {
-		self.next().unwrap_or(JsStr::lit("undefined"))
+		self.next().unwrap_or(JsStr::from_str("undefined"))
 	}
 
 	fn next_num(&mut self) -> f64 {

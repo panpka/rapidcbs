@@ -174,7 +174,7 @@ impl HashRand {
 		let mut hash = 5515.0;
 		let mut seeds = [0; 4];
 		for seed in &mut seeds {
-			for unit in ctx.char.id.units().chain(ctx.chat.id.units()) {
+			for unit in ctx.char.id.code_units().chain(ctx.chat.id.code_units()) {
 				hash = f64::from(jsimpl::to_int32(hash) << 5) + hash + f64::from(unit);
 			}
 			*seed = jsimpl::to_int32(hash) as u32;

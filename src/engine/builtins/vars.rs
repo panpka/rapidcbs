@@ -7,8 +7,8 @@ use crate::jsimpl::{self, JsStr, JsString};
 
 pub(in crate::engine) type Vars = FxHashMap<JsString, JsString>;
 
-const RETURN: &JsStr = JsStr::lit("__return__");
-const FORCE_RETURN: &JsStr = JsStr::lit("__force_return__");
+const RETURN: &JsStr = JsStr::from_str("__return__");
+const FORCE_RETURN: &JsStr = JsStr::from_str("__force_return__");
 
 pub(super) fn user(ctx: &Context) -> Option<Eval<'_>> {
 	Some(Eval::borrowed(&ctx.user.name))
@@ -24,7 +24,7 @@ pub(super) fn char(ctx: &Context) -> Option<Eval<'_>> {
 }
 
 pub(super) fn ret(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
-	out.push_str(args.next().unwrap_or(JsStr::lit("null")));
+	out.push_str(args.next().unwrap_or(JsStr::from_str("null")));
 	Some(Eval::Return)
 }
 
@@ -61,7 +61,7 @@ pub(super) fn setdefaultvar(
 			ctx.vars.set_local(key, args.next());
 		}
 	}
-	Some(Eval::borrowed(JsStr::lit("")))
+	Some(Eval::borrowed(JsStr::from_str("")))
 }
 
 pub(super) fn gettempvar<'a>(
@@ -80,7 +80,7 @@ pub(super) fn gettempvar<'a>(
 		push_member(&member, out);
 		return Some(Eval::Scratch);
 	}
-	Some(Eval::borrowed(JsStr::lit("")))
+	Some(Eval::borrowed(JsStr::from_str("")))
 }
 
 pub(super) fn settempvar(
@@ -94,9 +94,9 @@ pub(super) fn settempvar(
 	if opt.compat.leak_proto {
 		match json::inherited(name) {
 			// a string assigned to the inherited `__proto__` setter is dropped
-			Some(Prop::Proto(_)) => return Some(Eval::borrowed(JsStr::lit(""))),
+			Some(Prop::Proto(_)) => return Some(Eval::borrowed(JsStr::from_str(""))),
 			// an own `undefined` still shadows the inherited member: reads `""`
-			Some(_) => value = value.or(Some(JsStr::lit(""))),
+			Some(_) => value = value.or(Some(JsStr::from_str(""))),
 			None => {}
 		}
 	}
@@ -112,11 +112,11 @@ pub(super) fn settempvar(
 		None => drop(vars.remove(name)),
 	}
 	if name == FORCE_RETURN && vars.get(name).is_some_and(|v| !v.is_empty()) {
-		let value = vars.get(RETURN).map_or(JsStr::lit("null"), |v| v);
+		let value = vars.get(RETURN).map_or(JsStr::from_str("null"), |v| v);
 		out.push_str(value);
 		return Some(Eval::Return);
 	}
-	Some(Eval::borrowed(JsStr::lit("")))
+	Some(Eval::borrowed(JsStr::from_str("")))
 }
 
 pub(super) fn getvar<'a>(ctx: &'a Context, mut args: Args) -> Option<Eval<'a>> {
@@ -132,7 +132,7 @@ pub(super) fn setvar(
 		let key = args.next_str();
 		ctx.vars.set_local(key, args.next());
 	}
-	Some(Eval::borrowed(JsStr::lit("")))
+	Some(Eval::borrowed(JsStr::from_str("")))
 }
 
 pub(super) fn addvar(
@@ -147,7 +147,7 @@ pub(super) fn addvar(
 		jsimpl::push_number(out, old + args.next_num());
 		ctx.vars.set_local(key, Some(&*out));
 	}
-	Some(Eval::borrowed(JsStr::lit("")))
+	Some(Eval::borrowed(JsStr::from_str("")))
 }
 
 fn push_member(member: &Prop<'_>, out: &mut JsString) {

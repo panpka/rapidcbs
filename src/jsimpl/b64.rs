@@ -53,7 +53,8 @@ const DECODE: [u8; 256] = {
 /// - Pads the output with `=` to a multiple of 4 ASCII characters.
 /// - Appends directly to `out` without clearing its existing contents.
 pub(crate) fn encode(bytes: &[u8], out: &mut JsString) {
-	let buf = out.as_mut_vec();
+	// SAFETY: only ASCII Base64 bytes are pushed.
+	let buf = unsafe { out.as_mut_vec() };
 	buf.reserve(bytes.len().div_ceil(3) * 4);
 	for chunk in bytes.chunks(3) {
 		let byte = |i| chunk.get(i).map_or(0, |&b| u32::from(b));
@@ -202,7 +203,7 @@ mod tests {
 		};
 		// base64clean
 		let d: Vec<u32> = s
-			.units()
+			.code_units()
 			.take_while(|&unit| unit != u16::from(b'='))
 			.filter_map(digit)
 			.map(u32::from)
@@ -303,9 +304,9 @@ mod tests {
 			("{\"😀\":{\"a\":\"00\"", &[107, 77]),
 		];
 		for &(input, expected) in cases {
-			let s = JsStr::from_utf8(input);
-			assert_eq!(decode(&s), expected, "{input:?}");
-			assert_eq!(decode_ref(&s), expected, "reference: {input:?}");
+			let s = JsStr::from_str(input);
+			assert_eq!(decode(s), expected, "{input:?}");
+			assert_eq!(decode_ref(s), expected, "reference: {input:?}");
 		}
 		// lone surrogates
 		let cases: &[(&[u16], &[u8])] = &[
@@ -314,7 +315,7 @@ mod tests {
 		];
 		for &(units, expected) in cases {
 			let mut s = JsString::from("QUFB");
-			units.iter().for_each(|&unit| s.push_unit(unit));
+			units.iter().for_each(|&unit| s.push_code_unit(unit));
 			s.push_str("QUFB");
 			assert_eq!(decode(&s), expected, "{s:?}");
 			assert_eq!(decode_ref(&s), expected, "reference: {s:?}");
@@ -348,7 +349,7 @@ mod tests {
 		for at in 0..=base.len() {
 			for &units in disruptors {
 				let mut s = base[..at].to_owned();
-				units.iter().for_each(|&unit| s.push_unit(unit));
+				units.iter().for_each(|&unit| s.push_code_unit(unit));
 				s.push_str(&base[at..]);
 				assert_eq!(decode(&s), decode_ref(&s), "{s:?}");
 			}
@@ -362,10 +363,10 @@ mod tests {
 	fn decode_lengths() {
 		for len in 0..=70 {
 			let s: String = DIGITS.iter().cycle().take(len).map(|&b| b as char).collect();
-			let s = JsStr::from_utf8(&s);
-			let out = decode(&s);
+			let s = JsStr::from_str(&s);
+			let out = decode(s);
 			assert_eq!(out.len(), len * 6 / 8, "len {len}");
-			assert_eq!(out, decode_ref(&s), "len {len}");
+			assert_eq!(out, decode_ref(s), "len {len}");
 		}
 		for len in 0..=128usize {
 			let raw: Vec<u8> = (0..len).map(|i| (i * 37 + 13) as u8).collect();
@@ -409,10 +410,10 @@ mod tests {
 			for _ in 0..len {
 				let r = next();
 				if r % 100 < 90 {
-					s.push_unit(u16::from(DIGITS[(r >> 8) as usize % 64]));
+					s.push_code_unit(u16::from(DIGITS[(r >> 8) as usize % 64]));
 				} else {
 					let units = specials[(r >> 8) as usize % specials.len()];
-					units.iter().for_each(|&unit| s.push_unit(unit));
+					units.iter().for_each(|&unit| s.push_code_unit(unit));
 				}
 			}
 			assert_eq!(decode(&s), decode_ref(&s), "{s:?}");
@@ -428,7 +429,7 @@ mod tests {
 			let start = out.len();
 			encode(b"foobar", &mut out);
 			encode(b"f", &mut out);
-			let prefix = JsStr::from_utf8(prefix);
+			let prefix = JsStr::from_str(prefix);
 			assert_eq!(out[..start], *prefix);
 			assert_eq!(out[start..], *"Zm9vYmFyZg==");
 		}

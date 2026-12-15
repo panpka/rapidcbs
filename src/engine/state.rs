@@ -172,7 +172,7 @@ impl<'eng> Buffer<'eng> {
 	}
 
 	pub(super) fn restore_tag(&mut self, base: usize, depth: usize, tag: &JsStr) {
-		self.exit_frame(base, depth, JsStr::lit("{{"));
+		self.exit_frame(base, depth, JsStr::from_str("{{"));
 		self.push(tag);
 		self.push("}}");
 	}
@@ -281,7 +281,8 @@ impl<'eng> Buffer<'eng> {
 				Scope::Block { start, body, .. } => Some(start..body),
 			}
 		});
-		let bytes = self.output.as_mut_vec();
+		// SAFETY: cuts are at code point boundaries; `<` is ASCII (no surrogate merge).
+		let bytes = unsafe { self.output.as_mut_vec() };
 		let mut holes = 0;
 		let mut shrunk = 0;
 		let mut cursor = None;

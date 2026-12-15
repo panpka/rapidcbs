@@ -96,7 +96,7 @@ pub(super) fn eval(vars: &Variables, rest: &JsStr) -> Block {
 		return Block::When { truthy: false, keep: false };
 	};
 	// `None` is JS `undefined`
-	let bit = |b: bool| Some(JsStr::lit(if b { "1" } else { "0" }));
+	let bit = |b: bool| Some(JsStr::from_str(if b { "1" } else { "0" }));
 	let float = |s: Option<&JsStr>| s.map_or(f64::NAN, jsimpl::parse_float);
 	let local = |key: Option<&JsStr>| Some(vars.local(key_or_undef(key)));
 	let toggle = |key: Option<&JsStr>| {
@@ -166,7 +166,7 @@ fn trim_lines(text: &JsStr, mut kept: Range<usize>) -> Range<usize> {
 }
 
 fn key_or_undef(s: Option<&JsStr>) -> &JsStr {
-	s.unwrap_or(JsStr::lit("undefined"))
+	s.unwrap_or(JsStr::from_str("undefined"))
 }
 
 fn is_truthy(s: Option<&JsStr>) -> bool {

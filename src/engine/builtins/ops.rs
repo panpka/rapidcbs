@@ -104,13 +104,14 @@ pub(super) fn tonumber(mut args: Args, out: &mut JsString) -> Option<Eval<'stati
 	if bytes.is_ascii() {
 		let keep =
 			|b: u8| b.is_ascii_digit() || b == b'.' || jsimpl::is_ascii_whitespace(b);
-		out.as_mut_vec().extend(bytes.iter().copied().filter(|&b| keep(b)));
+		// SAFETY: only ASCII bytes are pushed.
+		unsafe { out.as_mut_vec() }.extend(bytes.iter().copied().filter(|&b| keep(b)));
 		return Some(Eval::Scratch);
 	}
 	let keep =
 		|unit: u16| matches!(unit, 0x30..=0x39 | 0x2E) || jsimpl::is_whitespace(unit);
 	// surrogates dropped, so units == chars
-	text.units().filter(|&u| keep(u)).for_each(|u| out.push_unit(u));
+	text.code_units().filter(|&u| keep(u)).for_each(|u| out.push_code_unit(u));
 	Some(Eval::Scratch)
 }
 
@@ -149,17 +150,17 @@ pub(super) fn lessequal(mut args: Args) -> Option<Eval<'static>> {
 }
 
 pub(super) fn and(mut args: Args) -> Option<Eval<'static>> {
-	let one = Some(JsStr::lit("1"));
+	let one = Some(JsStr::from_str("1"));
 	Some(Eval::bool(args.next() == one && args.next() == one))
 }
 
 pub(super) fn or(mut args: Args) -> Option<Eval<'static>> {
-	let one = Some(JsStr::lit("1"));
+	let one = Some(JsStr::from_str("1"));
 	Some(Eval::bool(args.next() == one || args.next() == one))
 }
 
 pub(super) fn not(mut args: Args) -> Option<Eval<'static>> {
-	Some(Eval::bool(args.next() != Some(JsStr::lit("1"))))
+	Some(Eval::bool(args.next() != Some(JsStr::from_str("1"))))
 }
 
 struct Calc {
@@ -439,7 +440,7 @@ fn scan_num(
 }
 
 fn push_val(token: &JsStr, op_base: usize, ops: &mut Ops, m: &mut Calc) {
-	let token = if token.is_empty() { JsStr::lit("0") } else { token };
+	let token = if token.is_empty() { JsStr::from_str("0") } else { token };
 	let x = jsimpl::parse_float(token);
 	// JS `if (x || token === '0')`
 	if jsimpl::to_boolean(x) || *token == *"0" {
@@ -545,9 +546,9 @@ fn eval_flat(ctx: &Context, text: &JsStr) -> Option<f64> {
 	}
 	if has_ws {
 		let mut stripped = JsString::with_capacity(text.len());
-		for unit in text.units() {
+		for unit in text.code_units() {
 			if !jsimpl::is_whitespace(unit) {
-				stripped.push_unit(unit);
+				stripped.push_code_unit(unit);
 			}
 		}
 		text = Cow::Owned(stripped);

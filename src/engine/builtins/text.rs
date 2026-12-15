@@ -8,7 +8,7 @@ pub(super) fn cbr(
 ) -> Option<Eval<'static>> {
 	let dat = args.source();
 	let Some(count) = args.next() else {
-		return Some(Eval::borrowed(JsStr::lit("\\n")));
+		return Some(Eval::borrowed(JsStr::from_str("\\n")));
 	};
 	let count = jsimpl::to_number(count);
 	let count = jsimpl::repeat_count(dat, if count < 1.0 { 1.0 } else { count })?;
@@ -51,7 +51,7 @@ pub(super) fn trim(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> 
 }
 
 pub(super) fn length(mut args: Args) -> Option<Eval<'static>> {
-	Some(Eval::num(args.next()?.len_units() as f64))
+	Some(Eval::num(args.next()?.len_code_units() as f64))
 }
 
 pub(super) fn lower(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
@@ -70,12 +70,12 @@ pub(super) fn capitalize(mut args: Args, out: &mut JsString) -> Option<Eval<'sta
 		return Some(Eval::Scratch);
 	};
 	out.reserve(text.len());
-	match first {
-		Ok(c) if c.is_ascii() => {
+	match first.to_char() {
+		Some(c) if c.is_ascii() => {
 			out.push_char(c.to_ascii_uppercase());
 			out.push_str(&text[1..]);
 		}
-		Ok(c) if (c as u32) <= 0xFFFF => {
+		Some(c) if (c as u32) <= 0xFFFF => {
 			c.to_uppercase().for_each(|u| out.push_char(u));
 			out.push_str(&text[c.len_utf8()..]);
 		}
@@ -89,14 +89,14 @@ pub(super) fn unicodeencode(mut args: Args) -> Option<Eval<'static>> {
 	let text = args.next()?;
 	// `args[1] ? Number(args[1]) : 0`
 	let pos = args.next().filter(|a| !a.is_empty()).map_or(0.0, jsimpl::to_number);
-	Some(Eval::num(text.char_code_at(pos)))
+	Some(Eval::num(text.code_unit_at(pos)))
 }
 
 pub(super) fn unicodedecode(
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	out.push_unit(jsimpl::to_uint16(args.next_num()));
+	out.push_code_unit(jsimpl::to_uint16(args.next_num()));
 	Some(Eval::Scratch)
 }
 
@@ -105,32 +105,28 @@ pub(super) fn unicodedecodehex(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let unit = jsimpl::to_uint16(jsimpl::parse_int(args.next_str(), true));
-	out.push_unit(unit);
+	out.push_code_unit(unit);
 	Some(Eval::Scratch)
 }
 
 pub(super) fn reverse(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
 	// `args[0] ?? ''`
-	let text = args.next().unwrap_or(JsStr::lit(""));
+	let text = args.next().unwrap_or(JsStr::from_str(""));
 	let bytes = text.as_bytes();
 	out.reserve(bytes.len());
 	if bytes.is_ascii() {
-		out.as_mut_vec().extend(bytes.iter().rev().copied());
+		// SAFETY: reversing ASCII bytes stays valid ASCII.
+		unsafe { out.as_mut_vec() }.extend(bytes.iter().rev().copied());
 		return Some(Eval::Scratch);
 	}
-	let mut points: Vec<_> = text.code_points().collect();
-	points.reverse();
-	for point in points {
-		match point {
-			Ok(c) => out.push_char(c),
-			Err(unit) => out.push_unit(unit),
-		}
+	for point in text.code_points().rev() {
+		out.push_code_point(point);
 	}
 	Some(Eval::Scratch)
 }
 
 pub(super) fn constant(text: &'static str) -> Option<Eval<'static>> {
-	Some(Eval::borrowed(JsStr::lit(text)))
+	Some(Eval::borrowed(JsStr::from_str(text)))
 }
 
 pub(super) fn hash(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
@@ -138,7 +134,7 @@ pub(super) fn hash(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> 
 	// `pickHashRand(0, word)`
 	let mut h = 5515.0;
 	let mut rand = || {
-		for unit in word.units() {
+		for unit in word.code_units() {
 			h = (f64::from(jsimpl::to_int32(h) << 5) + h) + f64::from(unit);
 		}
 		jsimpl::to_int32(h)
@@ -161,19 +157,19 @@ pub(super) fn crypt(mut args: Args, out: &mut JsString) -> Option<Eval<'static>>
 		args.next().filter(|arg| !arg.is_empty()).map_or(f64::NAN, jsimpl::to_number);
 	let shift = if shift.is_nan() { 32768.0 } else { shift };
 	out.reserve(s.len());
-	for unit in s.units() {
+	for unit in s.code_units() {
 		let mut x = f64::from(unit) + shift;
 		if x > 65535.0 {
 			x -= 65536.0;
 		}
-		out.push_unit(jsimpl::to_uint16(x));
+		out.push_code_unit(jsimpl::to_uint16(x));
 	}
 	Some(Eval::Scratch)
 }
 
 pub(super) fn xor(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
 	// `TextEncoder` encodes `undefined` as `""`
-	let utf8 = args.next().unwrap_or(JsStr::lit("")).to_string_lossy();
+	let utf8 = args.next().unwrap_or(JsStr::from_str("")).to_string_lossy();
 	let mut bytes = utf8.into_owned().into_bytes();
 	bytes.iter_mut().for_each(|b| *b ^= 0xFF);
 	b64::encode(&bytes, out);
@@ -235,7 +231,7 @@ pub(super) fn button(mut args: Args, out: &mut JsString) -> Option<Eval<'static>
 
 pub(super) fn risu(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
 	// `args[0] || '45'`
-	let size = args.next().filter(|s| !s.is_empty()).unwrap_or(JsStr::lit("45"));
+	let size = args.next().filter(|s| !s.is_empty()).unwrap_or(JsStr::from_str("45"));
 	let parts = ["<img src=\"/logo2.png\" style=\"height:", "px;width:", "px\" />"];
 	Some(wrap(&parts, [size, size], out))
 }

@@ -115,9 +115,9 @@ fn test() -> Result {
 				..Default::default()
 			};
 			let actual: Vec<u16> =
-				rcbs::render(&JsStr::from_utf8(source), &options, &mut context())
+				rcbs::render(JsStr::from_str(source), &options, &mut context())
 					.map_err(|e| format!("render {name}{label}: {e}"))?
-					.units()
+					.code_units()
 					.collect();
 			let expected = worker
 				.render(source, mode)
@@ -160,8 +160,8 @@ fn ci() -> Result {
 
 fn run(path: String) -> Result {
 	let source = fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
-	let js_source = JsStr::from_utf8(&source);
-	let output = rcbs::render(&js_source, &Options::default(), &mut Context::default())
+	let js_source = JsStr::from_str(&source);
+	let output = rcbs::render(js_source, &Options::default(), &mut Context::default())
 		.map_err(|e| format!("render {path}: {e}"))?;
 	println!("{}", output.to_string_lossy());
 	Ok(())
@@ -226,12 +226,12 @@ fn bench() -> Result {
 			.find(|(scaled, _)| *scaled == name)
 			.map_or(1, |&(_, tokens)| TOKENS.div_ceil(tokens));
 		let source = text.repeat(copies);
-		let js_source = JsStr::from_utf8(&source);
+		let js_source = JsStr::from_str(&source);
 		let mut ctx = context();
 		let rcbs_ns = measure(|iters| {
 			let start = Instant::now();
 			for _ in 0..iters {
-				let output = rcbs::render(black_box(&js_source), &options, &mut ctx)
+				let output = rcbs::render(black_box(js_source), &options, &mut ctx)
 					.map_err(|e| format!("render {name}: {e}"))?;
 				black_box(output);
 			}

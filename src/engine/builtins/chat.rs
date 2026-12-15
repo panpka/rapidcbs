@@ -11,7 +11,7 @@ pub(super) fn previouscharchat(ctx: &Context) -> Option<Eval<'_>> {
 pub(super) fn previoususerchat(ctx: &Context) -> Option<Eval<'_>> {
 	match ctx.chat.current_index {
 		Some(at) => before(ctx, at as usize, "user"),
-		None => Some(Eval::borrowed(JsStr::lit(""))),
+		None => Some(Eval::borrowed(JsStr::from_str(""))),
 	}
 }
 
@@ -30,7 +30,7 @@ pub(super) fn previouschatlog<'a>(
 ) -> Option<Eval<'a>> {
 	let at = args.next_num();
 	let msg = ctx.chat.msgs.get(at as usize).filter(|_| jsimpl::is_array_index(at));
-	Some(Eval::borrowed(msg.map_or(JsStr::lit("Out of range"), |msg| &msg.data)))
+	Some(Eval::borrowed(msg.map_or(JsStr::from_str("Out of range"), |msg| &msg.data)))
 }
 
 pub(super) fn chatindex(ctx: &Context) -> Option<Eval<'static>> {
@@ -45,10 +45,10 @@ pub(super) fn role(ctx: &Context) -> Option<Eval<'_>> {
 	let chat = &ctx.chat;
 	let role: &JsStr = match (&chat.current_role, chat.current_index) {
 		(Some(role), _) if !role.is_empty() => role,
-		_ if chat.is_greeting => JsStr::lit("char"),
+		_ if chat.is_greeting => JsStr::from_str("char"),
 		// bad index: Risu throws
 		(_, Some(at)) => &chat.msgs.get(at as usize)?.role,
-		_ => chat.default_role.as_deref().unwrap_or(JsStr::lit("null")),
+		_ => chat.default_role.as_deref().unwrap_or(JsStr::from_str("null")),
 	};
 	Some(Eval::borrowed(role))
 }

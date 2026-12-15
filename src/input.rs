@@ -6,7 +6,7 @@ pub(crate) const STACK_LIMIT_TEXT: &str = "ERROR: Call stack limit reached";
 pub(crate) const RISU_STACK_LIMIT: u8 = 20;
 pub(crate) const RISU_SCOPE_LIMIT: usize = 511;
 
-const NULL: &JsStr = JsStr::lit("null");
+const NULL: &JsStr = JsStr::from_str("null");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {

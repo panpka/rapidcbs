@@ -212,7 +212,7 @@ impl<'a> Item<'a> {
 					let item = JsonParser { rest: raw }.read_element(i as usize);
 					return Some(item.map_or(Prop::Undefined, Prop::Value));
 				}
-				if key == JsStr::lit("length") {
+				if key == JsStr::from_str("length") {
 					let len = count_array(raw).expect("valid array");
 					return Some(Prop::Value(Item::Num(len as f64)));
 				}
@@ -220,15 +220,15 @@ impl<'a> Item<'a> {
 			}
 			Self::Str(s) => {
 				if let Some(i) = array_index(key) {
-					let unit = s.char_at(f64::from(i));
+					let unit = s.char_at_js(f64::from(i));
 					return Some(if unit.is_empty() {
 						Prop::Undefined
 					} else {
-						Prop::Value(Item::Str(Cow::Borrowed(unit)))
+						Prop::Value(Item::Str(unit))
 					});
 				}
-				if key == JsStr::lit("length") {
-					return Some(Prop::Value(Item::Num(s.len_units() as f64)));
+				if key == JsStr::from_str("length") {
+					return Some(Prop::Value(Item::Num(s.len_code_units() as f64)));
 				}
 				("String", "\"\"", STRING_METHODS)
 			}
@@ -366,7 +366,7 @@ impl<'a> Item<'a> {
 						items.resize_with(i + 1, || Item::Null);
 					}
 					items[i] = value.map_or(Item::Null, Item::from);
-				} else if key == JsStr::lit("length") {
+				} else if key == JsStr::from_str("length") {
 					let len = value.map_or(f64::NAN, to_number);
 					// bad length: RangeError
 					if !(len == len.trunc() && (0.0..=f64::from(u32::MAX)).contains(&len)) {
@@ -389,7 +389,7 @@ impl<'a> Item<'a> {
 				out.push_str("]");
 			}
 			Self::Bool(_) | Self::Num(_) | Self::Str(_)
-				if key == JsStr::lit("__proto__") =>
+				if key == JsStr::from_str("__proto__") =>
 			{
 				self.push_json(out);
 			}
@@ -556,7 +556,7 @@ pub(crate) fn push_object<'s>(
 	let mut object = Object::new(writer.out.len());
 	writer.push(b"{")?;
 	for (key, value) in pairs {
-		if key == JsStr::lit("__proto__") {
+		if key == JsStr::from_str("__proto__") {
 			continue;
 		}
 		if !object.members.is_empty() {
@@ -705,7 +705,8 @@ impl<'a> JsonWriter<'a> {
 		if need > self.limit {
 			return None;
 		}
-		let buf = self.out.as_mut_vec();
+		// SAFETY: caller passes valid WTF-8 slices separated by ASCII JSON syntax.
+		let buf = unsafe { self.out.as_mut_vec() };
 		// cap `Vec` growth at `limit`
 		if need > buf.capacity() {
 			let cap = (buf.capacity() * 2).max(64).clamp(need, self.limit);
@@ -734,7 +735,8 @@ impl<'a> JsonWriter<'a> {
 			if need > self.limit {
 				return None;
 			}
-			let buf = self.out.as_mut_vec();
+			// SAFETY: caller passes valid WTF-8 slices separated by ASCII JSON syntax.
+			let buf = unsafe { self.out.as_mut_vec() };
 			if need > buf.capacity() {
 				let cap = (buf.capacity() * 2).max(64).clamp(need, self.limit);
 				buf.reserve_exact(cap - buf.len());
@@ -761,21 +763,13 @@ impl<'a> JsonWriter<'a> {
 					hex = hex_escape(u16::from(b));
 					&hex
 				}
-				// CESU-8 surrogate: `0xED 0xA0..=0xBF`
+				// WTF-8 lone surrogate: `0xED 0xA0..=0xBF`
 				0xED if bytes[at + 1] >= 0xA0 => {
-					let pair = bytes[at + 1] < 0xB0
-						&& bytes.get(at + 3) == Some(&0xED)
-						&& bytes.get(at + 4).is_some_and(|&b| b >= 0xB0);
-					if pair {
-						at += 6;
-					} else {
-						// `JSON.stringify` escapes lone surrogates
-						let unit = s[at..].units().next().expect("a surrogate");
-						self.push(&bytes[from..at])?;
-						self.push(&hex_escape(unit))?;
-						at += 3;
-						from = at;
-					}
+					let unit = s[at..].code_units().next().expect("a surrogate");
+					self.push(&bytes[from..at])?;
+					self.push(&hex_escape(unit))?;
+					at += 3;
+					from = at;
 					at += scan_quoted(&bytes[at..]);
 					continue;
 				}
@@ -1087,7 +1081,7 @@ impl<'a> JsonParser<'a> {
 		// repeat key: `close` keeps 1st place, last value;
 		// assigning string to inherited `__proto__` is a no-op
 		if let Some(value) = value
-			&& (seen_key || key != JsStr::lit("__proto__"))
+			&& (seen_key || key != JsStr::from_str("__proto__"))
 		{
 			members.push_name(out, key);
 			JsonWriter::new(out, usize::MAX).push_quoted(value).expect("unbounded");
@@ -1183,7 +1177,7 @@ impl<'a> JsonParser<'a> {
 				b'\\' => {
 					out.push_str(&s[from..at]);
 					let (unit, len) = self.peek_escape(at)?;
-					out.push_unit(unit);
+					out.push_code_unit(unit);
 					at += len;
 					from = at;
 				}
@@ -1492,7 +1486,7 @@ fn scan_plain<const SURRO: bool>(bytes: &[u8]) -> usize {
 /// [`JsonParser::stringify_js`] to detect JavaScript `TypeError` during
 /// primitive conversion.
 fn has_own_to_string(raw: &JsStr) -> bool {
-	JsonParser { rest: raw }.read_member(JsStr::lit("toString")).is_some()
+	JsonParser { rest: raw }.read_member(JsStr::from_str("toString")).is_some()
 }
 
 /// SWAR helper that sets bit 7 (`0x80`) of each byte lane in `x` that equals
@@ -2848,8 +2842,8 @@ mod tests {
 	#[test]
 	fn stringify_matches_node() {
 		for &(text, expected) in STRINGIFY {
-			let text = JsStr::from_utf8(text);
-			assert_eq!(stringify(&text), expected.map(JsString::from), "{text:?}");
+			let text = JsStr::from_str(text);
+			assert_eq!(stringify(text), expected.map(JsString::from), "{text:?}");
 		}
 	}
 
@@ -2859,8 +2853,8 @@ mod tests {
 	#[test]
 	fn conversions_match_node() {
 		for &(text, string, number) in CONVERT {
-			let text = JsStr::from_utf8(text);
-			let item = Item::parse(&text).expect("valid JSON");
+			let text = JsStr::from_str(text);
+			let item = Item::parse(text).expect("valid JSON");
 			let mut out = JsString::new();
 			let got = item.push_string(&mut out).map(|()| out);
 			assert_eq!(got, string.map(JsString::from), "String({text:?})");
@@ -2879,9 +2873,9 @@ mod tests {
 	#[test]
 	fn get_matches_node() {
 		for &(text, key, expected) in GET {
-			let (text, key) = (JsStr::from_utf8(text), JsStr::from_utf8(key));
-			let item = Item::parse(&text).expect("valid JSON");
-			let got = item.get(&key).map(|prop| {
+			let (text, key) = (JsStr::from_str(text), JsStr::from_str(key));
+			let item = Item::parse(text).expect("valid JSON");
+			let got = item.get(key).map(|prop| {
 				let mut out = JsString::new();
 				prop.push_display(&mut out);
 				(out, prop.is_truthy())
@@ -2891,8 +2885,8 @@ mod tests {
 		}
 		// a key with a lone surrogate names no method
 		let mut key = JsString::from("map");
-		key.push_unit(0xD800);
-		let array = Item::parse(JsStr::lit("[]")).expect("valid JSON");
+		key.push_code_unit(0xD800);
+		let array = Item::parse(JsStr::from_str("[]")).expect("valid JSON");
 		assert!(matches!(array.get(&key), Some(Prop::Undefined)));
 	}
 
@@ -2907,28 +2901,31 @@ mod tests {
 			prop.push_display(&mut out);
 			(out, prop.is_truthy())
 		};
-		let proto = inherited(JsStr::lit("__proto__")).map(shown);
+		let proto = inherited(JsStr::from_str("__proto__")).map(shown);
 		assert_eq!(proto, Some((JsString::from("{}"), true)));
 		let ctor = JsString::from("function Object() { [native code] }");
-		assert_eq!(inherited(JsStr::lit("constructor")).map(shown), Some((ctor, true)));
+		assert_eq!(
+			inherited(JsStr::from_str("constructor")).map(shown),
+			Some((ctor, true))
+		);
 		for name in OBJECT_METHODS {
 			let text = JsString::from(format!("function {name}() {{ [native code] }}"));
-			let method = inherited(&JsStr::from_utf8(name)).map(shown);
+			let method = inherited(JsStr::from_str(name)).map(shown);
 			assert_eq!(method, Some((text, true)));
 		}
 		for key in ["", "x", "length", "map", "toFixed", "trimLeft", "tostring"] {
-			assert!(inherited(&JsStr::from_utf8(key)).is_none(), "({{}})[{key:?}]");
+			assert!(inherited(JsStr::from_str(key)).is_none(), "({{}})[{key:?}]");
 		}
 		let mut lone = JsString::from("toString");
-		lone.push_unit(0xD800);
+		lone.push_code_unit(0xD800);
 		assert!(inherited(&lone).is_none());
 		// same answers as a parsed empty object
-		let empty = Item::parse(JsStr::lit("{}")).expect("valid JSON");
+		let empty = Item::parse(JsStr::from_str("{}")).expect("valid JSON");
 		let keys = ["__proto__", "constructor", "", "x", "length", "map", "toFixed"];
 		for key in keys.iter().chain(OBJECT_METHODS) {
-			let key = JsStr::from_utf8(key);
-			let got = inherited(&key).map_or_else(|| shown(Prop::Undefined), shown);
-			assert_eq!(Some(got), empty.get(&key).map(shown), "({{}})[{key:?}]");
+			let key = JsStr::from_str(key);
+			let got = inherited(key).map_or_else(|| shown(Prop::Undefined), shown);
+			assert_eq!(Some(got), empty.get(key).map(shown), "({{}})[{key:?}]");
 		}
 	}
 
@@ -2938,12 +2935,12 @@ mod tests {
 	#[test]
 	fn push_set_matches_node() {
 		for &(text, key, value, expected) in SET {
-			let (text, key) = (JsStr::from_utf8(text), JsStr::from_utf8(key));
-			let value = value.map(JsStr::from_utf8);
-			let item = Item::parse(&text).expect("valid JSON");
+			let (text, key) = (JsStr::from_str(text), JsStr::from_str(key));
+			let value = value.map(JsStr::from_str);
+			let item = Item::parse(text).expect("valid JSON");
 			let mut out = JsString::new();
 			let got = item
-				.push_set(&mut out, &key, value.as_deref(), usize::MAX)
+				.push_set(&mut out, key, value, usize::MAX)
 				.map(|fits| fits.then_some(out).expect("unbounded"));
 			assert_eq!(got, expected.map(JsString::from), "{text:?}[{key:?}] = {value:?}");
 		}
@@ -2955,16 +2952,16 @@ mod tests {
 	#[test]
 	fn push_array_and_object_match_node() {
 		for &(items, expected) in PUSH_ARRAY {
-			let items: Vec<_> = items.iter().map(|s| JsStr::from_utf8(s)).collect();
+			let items: Vec<_> = items.iter().map(|s| JsStr::from_str(s)).collect();
 			let mut out = JsString::new();
 			push_array(&mut out, items.iter().map(|s| &**s), usize::MAX)
 				.expect("unbounded");
 			assert_eq!(out, JsString::from(expected), "{items:?}");
 		}
 		for &(pairs, expected) in PUSH_OBJECT {
-			let pairs: Vec<_> = pairs.iter().map(|s| JsStr::from_utf8(s)).collect();
+			let pairs: Vec<_> = pairs.iter().map(|s| JsStr::from_str(s)).collect();
 			let mut out = JsString::new();
-			let pairs_iter = pairs.chunks(2).map(|kv| (&*kv[0], &*kv[1]));
+			let pairs_iter = pairs.chunks(2).map(|kv| (kv[0], kv[1]));
 			push_object(&mut out, pairs_iter, usize::MAX).expect("unbounded");
 			assert_eq!(out, JsString::from(expected), "{pairs:?}");
 		}
@@ -2977,8 +2974,7 @@ mod tests {
 		let mut rng = Rng::new();
 		for _ in 0..ITERATIONS {
 			let text = rng.json(0);
-			let once =
-				stringify(&JsStr::from_utf8(&text)).expect("generated JSON is valid");
+			let once = stringify(JsStr::from_str(&text)).expect("generated JSON is valid");
 			assert_eq!(stringify(&once).as_ref(), Some(&once), "{text:?}");
 		}
 	}
@@ -2994,9 +2990,9 @@ mod tests {
 				"[{}]",
 				(0..rng.below(5)).map(|_| rng.json(1)).collect::<Vec<_>>().join(",")
 			);
-			let text = JsStr::from_utf8(&text);
-			let items = parse(&text).expect("generated array is valid");
-			assert_eq!(count_array(&text), Some(items.len()), "{text:?}");
+			let text = JsStr::from_str(&text);
+			let items = parse(text).expect("generated array is valid");
+			assert_eq!(count_array(text), Some(items.len()), "{text:?}");
 			let joined: Vec<JsString> = items.iter().map(json_of).collect();
 			let mut rebuilt = JsString::from("[");
 			for (i, item) in joined.iter().enumerate() {
@@ -3006,8 +3002,8 @@ mod tests {
 				rebuilt.push_str(item);
 			}
 			rebuilt.push_str("]");
-			assert_eq!(stringify(&text), Some(rebuilt), "{text:?}");
-			let array = Item::parse(&text).expect("valid");
+			assert_eq!(stringify(text), Some(rebuilt), "{text:?}");
+			let array = Item::parse(text).expect("valid");
 			for (i, json) in joined.iter().enumerate() {
 				let key = JsString::from(i.to_string());
 				let got = array.get(&key);
@@ -3018,7 +3014,7 @@ mod tests {
 			}
 			let past = JsString::from(items.len().to_string());
 			assert!(matches!(array.get(&past), Some(Prop::Undefined)), "{text:?}");
-			let len = array.get(JsStr::lit("length"));
+			let len = array.get(JsStr::from_str("length"));
 			let expected = items.len() as f64;
 			assert!(
 				matches!(len, Some(Prop::Value(Item::Num(n))) if n == expected),
@@ -3036,11 +3032,11 @@ mod tests {
 		for _ in 0..ITERATIONS {
 			let valid = rng.json(0);
 			let text = rng.mutate(&format!("[{valid}]"));
-			let text = JsStr::from_utf8(&text);
-			let item = Item::parse(&text);
+			let text = JsStr::from_str(&text);
+			let item = Item::parse(text);
 			let is_array = matches!(item, Some(Item::Array(_)));
-			assert_eq!(parse(&text).is_some(), is_array, "{text:?}");
-			assert_eq!(count_array(&text).is_some(), is_array, "{text:?}");
+			assert_eq!(parse(text).is_some(), is_array, "{text:?}");
+			assert_eq!(count_array(text).is_some(), is_array, "{text:?}");
 			if let Some(item) = item {
 				let once = json_of(&item);
 				assert_eq!(stringify(&once).as_ref(), Some(&once), "{text:?}");
@@ -3055,11 +3051,11 @@ mod tests {
 	fn limits_are_exact() {
 		let mut rng = Rng::new();
 		let strings = ["a", "", "\"", "😀", "é", "힣", "::", "k1", "k2", "0", "5"];
-		let mixed = JsStr::lit(r#"[1,null,"a::b",[2,"c"],{"k":"v"},true,"x"]"#);
+		let mixed = JsStr::from_str(r#"[1,null,"a::b",[2,"c"],{"k":"v"},true,"x"]"#);
 		let mixed = parse(mixed).expect("valid");
 		for _ in 0..ITERATIONS / 10 {
 			let items: Vec<_> =
-				(0..rng.below(6)).map(|_| JsStr::from_utf8(rng.pick(&strings))).collect();
+				(0..rng.below(6)).map(|_| JsStr::from_str(rng.pick(&strings))).collect();
 			let items = || items.iter().map(|s| &**s);
 			let mut full = JsString::new();
 			push_array(&mut full, items(), usize::MAX).expect("unbounded");
@@ -3076,19 +3072,23 @@ mod tests {
 			assert_limit(full.len(), fits, "push_items");
 			let keys = ["k1", "__proto__", "0", "5"];
 			let values: Vec<_> = items().collect();
-			let pairs = || keys.iter().map(|k| JsStr::lit(k)).zip(values.iter().copied());
+			let pairs =
+				|| keys.iter().map(|k| JsStr::from_str(k)).zip(values.iter().copied());
 			let mut full = JsString::new();
 			push_object(&mut full, pairs(), usize::MAX).expect("unbounded");
 			let fits = |limit| push_object(&mut JsString::new(), pairs(), limit).is_some();
 			assert_limit(full.len(), fits, "push_object");
 		}
 		// `push_set` reports overflow as `Some(false)`
-		let array = Item::parse(JsStr::lit("[1,2]")).expect("valid");
-		let value = Some(JsStr::lit("x"));
+		let array = Item::parse(JsStr::from_str("[1,2]")).expect("valid");
+		let value = Some(JsStr::from_str("x"));
 		for key in ["3", "length"] {
-			let key = JsStr::lit(key);
-			let value =
-				if key == JsStr::lit("length") { Some(JsStr::lit("5")) } else { value };
+			let key = JsStr::from_str(key);
+			let value = if key == JsStr::from_str("length") {
+				Some(JsStr::from_str("5"))
+			} else {
+				value
+			};
 			let mut full = JsString::new();
 			assert_eq!(array.push_set(&mut full, key, value, usize::MAX), Some(true));
 			let fits = |limit| {
@@ -3097,10 +3097,11 @@ mod tests {
 			assert_limit(full.len(), fits, "push_set");
 		}
 		// far holes are rejected before allocating them
-		let far =
-			|key, value| array.push_set(&mut JsString::new(), JsStr::lit(key), value, 100);
+		let far = |key, value| {
+			array.push_set(&mut JsString::new(), JsStr::from_str(key), value, 100)
+		};
 		assert_eq!(far("4294967294", value), Some(false));
-		assert_eq!(far("length", Some(JsStr::lit("4294967295"))), Some(false));
+		assert_eq!(far("length", Some(JsStr::from_str("4294967295"))), Some(false));
 	}
 
 	/// Compares [`JsonWriter::push_quoted`] against [`quote_ref`] on random
@@ -3122,10 +3123,10 @@ mod tests {
 				)
 				.collect();
 			let mut s = JsString::new();
-			units.iter().for_each(|&unit| s.push_unit(unit));
+			units.iter().for_each(|&unit| s.push_code_unit(unit));
 			let mut out = JsString::new();
 			JsonWriter::new(&mut out, usize::MAX).push_quoted(&s).expect("unbounded");
-			let got: Vec<u16> = out.units().collect();
+			let got: Vec<u16> = out.code_units().collect();
 			assert_eq!(got, quote_ref(&units), "{s:?}");
 			let fits = |limit| {
 				JsonWriter::new(&mut JsString::new(), limit).push_quoted(&s).is_some()
@@ -3140,20 +3141,23 @@ mod tests {
 	#[test]
 	fn deep_nesting_is_stack_safe() {
 		let arrays = format!("{}{}", "[".repeat(DEEP), "]".repeat(DEEP));
-		let text = JsStr::from_utf8(&arrays);
-		assert_eq!(stringify(&text).as_deref(), Some(&*text));
-		assert_eq!(count_array(&text), Some(1));
-		let item = Item::parse(&text).expect("valid");
+		let text = JsStr::from_str(&arrays);
+		assert_eq!(stringify(text).as_deref(), Some(text));
+		assert_eq!(count_array(text), Some(1));
+		let item = Item::parse(text).expect("valid");
 		let mut out = JsString::new();
 		assert_eq!(item.push_string(&mut out), Some(()));
 		assert!(out.is_empty());
-		assert!(matches!(item.get(JsStr::lit("0")), Some(Prop::Value(Item::Array(_)))));
+		assert!(matches!(
+			item.get(JsStr::from_str("0")),
+			Some(Prop::Value(Item::Array(_)))
+		));
 		let objects = format!("{}1{}", "{\"a\":".repeat(DEEP), "}".repeat(DEEP));
-		let text = JsStr::from_utf8(&objects);
-		assert_eq!(stringify(&text).as_deref(), Some(&*text));
+		let text = JsStr::from_str(&objects);
+		assert_eq!(stringify(text).as_deref(), Some(text));
 		let unbalanced = "[".repeat(DEEP);
-		assert!(Item::parse(&JsStr::from_utf8(&unbalanced)).is_none());
-		assert!(count_array(&JsStr::from_utf8(&unbalanced)).is_none());
+		assert!(Item::parse(JsStr::from_str(&unbalanced)).is_none());
+		assert!(count_array(JsStr::from_str(&unbalanced)).is_none());
 	}
 
 	/// Exhaustively tests every string of length `0..=SHORT_LEN` over
@@ -3164,12 +3168,12 @@ mod tests {
 		let accepted: FxHashMap<&str, &str> = SHORT_ACCEPTED.iter().copied().collect();
 		let texts = short_texts(SHORT_LEN);
 		for text in &texts {
-			let js = JsStr::from_utf8(text);
+			let js = JsStr::from_str(text);
 			let expected = accepted.get(text.as_str()).map(|&json| JsString::from(json));
 			let is_array = expected.as_ref().is_some_and(|json| json.starts_with("["));
-			assert_eq!(stringify(&js), expected, "{text:?}");
-			assert_eq!(parse(&js).is_some(), is_array, "{text:?}");
-			assert_eq!(count_array(&js).is_some(), is_array, "{text:?}");
+			assert_eq!(stringify(js), expected, "{text:?}");
+			assert_eq!(parse(js).is_some(), is_array, "{text:?}");
+			assert_eq!(count_array(js).is_some(), is_array, "{text:?}");
 		}
 		let all: usize = (0..=SHORT_LEN as u32).map(|k| JSON_SYNTAX.len().pow(k)).sum();
 		let found =
@@ -3197,14 +3201,14 @@ mod tests {
 				.map(String::from),
 		);
 		for text in &texts {
-			let js = JsStr::from_utf8(text);
-			let mut skip = JsonParser { rest: &js };
+			let js = JsStr::from_str(text);
+			let mut skip = JsonParser { rest: js };
 			let end = skip.skip_val().map(|()| js.len() - skip.rest.len());
-			let mut emit = JsonParser { rest: &js };
+			let mut emit = JsonParser { rest: js };
 			let mut json = JsString::new();
 			let emitted = emit.stringify(&mut json).map(|()| js.len() - emit.rest.len());
 			assert_eq!(emitted, end, "stringify {text:?}");
-			let mut convert = JsonParser { rest: &js };
+			let mut convert = JsonParser { rest: js };
 			let mut string = JsString::new();
 			let converted = convert.stringify_js(&mut string).map(|()| string);
 			let Some(end) = end else {

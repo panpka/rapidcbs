@@ -23,7 +23,7 @@ pub(crate) mod json;
 mod jsstr;
 
 pub(crate) use jsstr::Replacer;
-pub use jsstr::{JsSplit, JsStr, JsString};
+pub use jsstr::{CodePoint, CodePoints, CodeUnits, JsSplit, JsStr, JsString};
 
 /// Returns `true` if `unit` is an ECMAScript `LineTerminator`.
 ///
@@ -263,7 +263,7 @@ pub(crate) fn repeat_count(s: &JsStr, count: f64) -> Option<usize> {
 	if s.is_empty() {
 		return Some(0);
 	}
-	if s.len_units() as f64 * count > MAX_LEN {
+	if s.len_code_units() as f64 * count > MAX_LEN {
 		return None;
 	}
 	Some(count as usize)
@@ -2224,11 +2224,11 @@ mod tests {
 			SHORT_NUMBERS.iter().copied().collect();
 		let texts = short_texts(SHORT_LEN);
 		for text in &texts {
-			let s = JsStr::from_utf8(text);
+			let s = JsStr::from_str(text);
 			let want =
 				expected.get(text.as_str()).map_or([f64::NAN; 4], |row| row.map(num));
 			let got =
-				[to_number(&s), parse_float(&s), parse_int(&s, false), parse_int(&s, true)];
+				[to_number(s), parse_float(s), parse_int(s, false), parse_int(s, true)];
 			for (i, (got, want)) in got.into_iter().zip(want).enumerate() {
 				assert!(same(got, want), "{text:?} #{i}: got {got}, want {want}");
 			}
@@ -2247,9 +2247,9 @@ mod tests {
 	#[test]
 	fn strings_to_number_match_node() {
 		for &(text, row) in STRING_NUMBERS {
-			let s = JsStr::from_utf8(text);
+			let s = JsStr::from_str(text);
 			let got =
-				[to_number(&s), parse_float(&s), parse_int(&s, false), parse_int(&s, true)];
+				[to_number(s), parse_float(s), parse_int(s, false), parse_int(s, true)];
 			for (i, (got, want)) in got.into_iter().zip(row.map(num)).enumerate() {
 				assert!(same(got, want), "{text:?} #{i}: got {got}, want {want}");
 			}
@@ -2470,7 +2470,7 @@ mod tests {
 			let expected = JsString::from(expected);
 			assert_eq!(text(|out| decode_buffer(out, bytes)), expected, "{bytes:x?}");
 			assert!(
-				decode_buffer_ref(bytes).into_iter().eq(expected.units()),
+				decode_buffer_ref(bytes).into_iter().eq(expected.code_units()),
 				"{bytes:x?}"
 			);
 		}
@@ -2488,7 +2488,7 @@ mod tests {
 				})
 				.collect();
 			let got = text(|out| decode_buffer(out, &bytes));
-			assert!(got.units().eq(decode_buffer_ref(&bytes)), "{bytes:x?}");
+			assert!(got.code_units().eq(decode_buffer_ref(&bytes)), "{bytes:x?}");
 		}
 	}
 }

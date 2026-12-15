@@ -74,10 +74,10 @@ pub(super) fn isodate(ctx: &Context, out: &mut JsString) -> Option<Eval<'static>
 
 pub(super) fn idleduration(ctx: &Context, out: &mut JsString) -> Option<Eval<'static>> {
 	let Some(last) = ctx.chat.msgs.last() else {
-		return Some(Eval::borrowed(JsStr::lit("00:00:00")));
+		return Some(Eval::borrowed(JsStr::from_str("00:00:00")));
 	};
 	let Some(time) = sent_at(last) else {
-		return Some(Eval::borrowed(JsStr::lit(OLD_MSG)));
+		return Some(Eval::borrowed(JsStr::from_str(OLD_MSG)));
 	};
 	push_duration(out, time_clip(ctx.now_msec) - time);
 	Some(Eval::Scratch)
@@ -94,18 +94,22 @@ pub(super) fn messagedate(ctx: &Context) -> Option<Eval<'_>> {
 // `text`: host-made locale string of this message
 fn sent_text<'a>(ctx: &'a Context, text: &'a JsStr) -> Option<Eval<'a>> {
 	let Some(at) = ctx.chat.current_index else {
-		return Some(Eval::borrowed(JsStr::lit("[Cannot get time]")));
+		return Some(Eval::borrowed(JsStr::from_str("[Cannot get time]")));
 	};
 	// bad index: Risu throws
 	let msg = ctx.chat.msgs.get(at as usize)?;
-	Some(Eval::borrowed(if sent_at(msg).is_some() { text } else { JsStr::lit(OLD_MSG) }))
+	Some(Eval::borrowed(if sent_at(msg).is_some() {
+		text
+	} else {
+		JsStr::from_str(OLD_MSG)
+	}))
 }
 
 pub(super) fn messageidleduration(
 	ctx: &Context,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	let text = |s: &'static str| Some(Eval::borrowed(JsStr::lit(s)));
+	let text = |s: &'static str| Some(Eval::borrowed(JsStr::from_str(s)));
 	let Some(at) = ctx.chat.current_index else {
 		return text("[Cannot get time]");
 	};
@@ -143,8 +147,8 @@ fn format(
 	};
 	let time = if time == 0.0 || time.is_nan() { ctx.now_msec } else { time };
 	let main = main.strip_prefix(":").unwrap_or(main);
-	if main.is_empty() || main.len_units() > 300 {
-		return Some(Eval::borrowed(JsStr::lit("")));
+	if main.is_empty() || main.len_code_units() > 300 {
+		return Some(Eval::borrowed(JsStr::from_str("")));
 	}
 	let zone = zone(ctx);
 	let clock = Clock::new(time, &zone);
@@ -171,7 +175,7 @@ fn format(
 	pass("YY", &|to| {
 		let mut year = JsString::new();
 		jsimpl::push_number(&mut year, clock.year);
-		to.push_str(year.get(2..year.len()).unwrap_or(JsStr::lit("")));
+		to.push_str(year.get(2..year.len()).unwrap_or(JsStr::from_str("")));
 	});
 	pass("MMMM", &|to| to.push_str(month));
 	pass("MMM", &|to| to.push_str(&month[..3]));

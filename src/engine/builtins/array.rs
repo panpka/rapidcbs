@@ -47,9 +47,9 @@ pub(super) fn arrayelement(
 	let item = jsimpl::rel_index(args.next_num(), items.len()).map(|i| &items[i]);
 	Some(match item {
 		// `?? 'null'`
-		None | Some(Item::Null) => Eval::borrowed(JsStr::lit("null")),
+		None | Some(Item::Null) => Eval::borrowed(JsStr::from_str("null")),
 		Some(Item::Bool(b)) => {
-			Eval::borrowed(JsStr::lit(if *b { "true" } else { "false" }))
+			Eval::borrowed(JsStr::from_str(if *b { "true" } else { "false" }))
 		}
 		Some(Item::Num(x)) => Eval::num(*x),
 		Some(Item::Str(s)) => {
@@ -169,7 +169,7 @@ pub(super) fn element(
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	let null = Some(Eval::borrowed(JsStr::lit("null")));
+	let null = Some(Eval::borrowed(JsStr::from_str("null")));
 	// no args: `undefined` -> tag kept
 	let mut text = Cow::Borrowed(args.next()?);
 	let mut keys = args.peekable();
@@ -220,7 +220,7 @@ pub(super) fn split(
 	let s = args.next()?;
 	let items: Vec<Item> = match args.next() {
 		None => vec![Item::from(s)],
-		Some(sep) => s.split(sep).map(Item::from).collect(),
+		Some(sep) => s.split_js(sep).into_iter().map(Item::Str).collect(),
 	};
 	make_array(limit, &items, out)
 }
@@ -324,7 +324,7 @@ pub(super) fn spread(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
-	join_with(limit, s, JsStr::lit("::"), out)
+	join_with(limit, s, JsStr::from_str("::"), out)
 }
 
 pub(super) fn join(
@@ -334,7 +334,7 @@ pub(super) fn join(
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
 	// `join(undefined)` uses `,`
-	join_with(limit, s, args.next().unwrap_or(JsStr::lit(",")), out)
+	join_with(limit, s, args.next().unwrap_or(JsStr::from_str(",")), out)
 }
 
 fn make_array<'s, 'a: 's>(
@@ -395,7 +395,7 @@ impl<'a> Key<'a> {
 
 fn check_bools(mut args: Args, all: bool) -> Option<Eval<'static>> {
 	let first = args.next()?;
-	let one = JsStr::lit("1");
+	let one = JsStr::from_str("1");
 	let hit = match args.next() {
 		Some(second) => {
 			let mut flags = [first, second].into_iter().chain(args).map(|arg| arg == one);
@@ -437,7 +437,7 @@ pub(super) fn parse_array(s: &JsStr) -> Vec<Item<'_>> {
 
 // `parseDict`: bad JSON -> `{}`
 fn parse_dict(s: &JsStr) -> Item<'_> {
-	Item::parse(s).unwrap_or(Item::Object(JsStr::lit("{}")))
+	Item::parse(s).unwrap_or(Item::Object(JsStr::from_str("{}")))
 }
 
 fn fit(limit: usize, out: &JsString) -> Eval<'static> {

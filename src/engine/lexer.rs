@@ -63,7 +63,7 @@ pub(super) fn expand_tavern_macros(source: &JsStr) -> Cow<'_, JsStr> {
 			continue;
 		};
 		if expanded.is_empty() {
-			expanded.as_mut_vec().reserve(source.len() + 16);
+			expanded.reserve(source.len() + 16);
 		}
 		expanded.push_str(&source[copied..at]);
 		expanded.push_str("{{");

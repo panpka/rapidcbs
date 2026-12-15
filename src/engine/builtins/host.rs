@@ -5,9 +5,9 @@ use crate::jsimpl::{JsStr, JsString};
 
 pub(super) fn trigger_id(ctx: &Context, out: &mut JsString) -> Option<Eval<'static>> {
 	let Some(id) = &ctx.trigger_id else {
-		return Some(Eval::borrowed(JsStr::lit("null")));
+		return Some(Eval::borrowed(JsStr::from_str("null")));
 	};
-	out.push_str(&JsStr::from_utf8(id));
+	out.push_str(JsStr::from_str(id));
 	Some(Eval::Scratch)
 }
 
@@ -66,10 +66,7 @@ pub(super) fn metadata<'a>(
 		b"modelprovider" => &llms.provider,
 		b"modeltokenizer" => &llms.tokenizer,
 		b"maxcontext" => return maxcontext(ctx),
-		b"imateapot" => {
-			out.push_str(&JsStr::from_utf8("🫖"));
-			return Some(Eval::Scratch);
-		}
+		b"imateapot" => JsStr::from_str("🫖"),
 		_ => {
 			out.push_str("Error: ");
 			out.push_str(arg);
@@ -94,7 +91,7 @@ pub(super) fn assetlist(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	if ctx.char.is_group {
-		return Some(Eval::borrowed(JsStr::lit("")));
+		return Some(Eval::borrowed(JsStr::from_str("")));
 	}
 	// no asset list: Risu throws
 	Some(make_array(limit, ctx.char.assets.as_ref()?, out))
@@ -122,7 +119,7 @@ pub(super) fn moduleassetlist(
 ) -> Option<Eval<'static>> {
 	let name = args.next();
 	let Some(module) = ctx.mods.iter().find(|m| m.namespace.as_deref() == name) else {
-		return Some(Eval::borrowed(JsStr::lit("")));
+		return Some(Eval::borrowed(JsStr::from_str("")));
 	};
 	// no asset list: Risu throws
 	Some(make_array(limit, module.assets.as_ref()?, out))

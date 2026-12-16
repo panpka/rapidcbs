@@ -79,7 +79,7 @@ pub(crate) fn encode(bytes: &[u8], out: &mut JsString) {
 ///
 /// # Implementation
 ///
-/// Scans `s.as_bytes()` directly. In CESU-8, ASCII bytes are `0x00..=0x7F`
+/// Scans `s.as_bytes()` directly. In WTF-8, ASCII bytes are `0x00..=0x7F`
 /// and non-ASCII characters only use bytes `>= 0x80`. Because [`DECODE`] maps
 /// all bytes `>= 0x80` to [`SKIP`], non-ASCII text is ignored automatically.
 ///

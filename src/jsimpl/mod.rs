@@ -4,7 +4,7 @@
 //! rely on without embedding a JavaScript VM:
 //!
 //! - [`jsstr`] (re-exported as [`JsStr`], [`JsString`], [`JsSplit`], and
-//!   [`Replacer`]): UTF-16 string operations stored in CESU-8.
+//!   [`Replacer`]): UTF-16 string operations stored in WTF-8.
 //! - [`json`]: lazy JSON parsing, JavaScript property access, and bounded
 //!   serialization.
 //! - [`b64`]: Base64 encoding and decoding matching `Buffer.from(..., "base64")`
@@ -2452,12 +2452,7 @@ mod tests {
 	#[test]
 	fn decode_matches_node() {
 		for &(bytes, expected) in DECODE {
-			// compare as CESU-8: `PartialEq<str>` only matches BMP text
-			assert_eq!(
-				text(|out| decode_text(out, bytes)),
-				JsString::from(expected),
-				"{bytes:x?}"
-			);
+			assert_eq!(text(|out| decode_text(out, bytes)), *expected, "{bytes:x?}");
 		}
 	}
 

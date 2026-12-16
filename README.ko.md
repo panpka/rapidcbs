@@ -33,7 +33,7 @@ fn main() -> rcbs::Result<()> {
 ## 주요 기능
 
 - **호환성 모드**: 깔끔한 기본 모드(`CompatFlags::PANPKA`)와 원본 `risuChatParser`의 특이 동작까지 그대로 재현하는 호환 모드(`CompatFlags::COMPAT`) 간에 전환하거나, 개별 플래그를 조합할 수 있습니다([호환성 플래그](#호환성-플래그) 참고).
-- **JS 호환 동작**: `JsStr` / `JsString`은 CESU-8을 통해 고립 서로게이트를 포함한 UTF-16 코드 유닛을 보존하며, JS 호환 숫자 포매팅과 JSON 배열/객체 연산을 지원합니다.
+- **JS 호환 동작**: `JsStr` / `JsString`은 WTF-8을 통해 고립 서로게이트를 포함한 UTF-16 코드 유닛을 보존하며, JS 호환 숫자 포매팅과 JSON 배열/객체 연산을 지원합니다.
 - **실행 제한**: `Budget { depth, alloc }`으로 재귀 깊이와 출력 증가량을 제한합니다.
 
 ## 벤치마크

@@ -2,7 +2,7 @@
 //!
 //! This module implements the subset of ECMAScript (Node 26) JSON and object
 //! semantics needed by CBS array and dictionary built-ins, operating directly
-//! on CESU-8 [`JsStr`] slices:
+//! on WTF-8 [`JsStr`] slices:
 //! - **Lazy parsing**: [`Item::parse`] validates the full JSON syntax once,
 //!   decodes primitive values immediately, and stores arrays and objects as
 //!   validated raw JSON slices (`&JsStr`) parsed on demand.
@@ -10,7 +10,7 @@
 //!   and [`JsonParser::stringify_js`] use an explicit stack or depth counter
 //!   instead of recursion, so deeply nested inputs cannot overflow the call stack.
 //! - **SWAR string scanning**: [`scan_plain`] scans 8 bytes at a time for quotes,
-//!   backslashes, control bytes (`< 0x20`), and optionally CESU-8 surrogate lead
+//!   backslashes, control bytes (`< 0x20`), and optionally WTF-8 surrogate lead
 //!   bytes (`0xED`).
 //! - **Exact byte limits**: [`JsonWriter`] caps output growth at a caller-supplied
 //!   byte limit without over-allocating.
@@ -694,7 +694,7 @@ impl<'a> JsonWriter<'a> {
 		Self { out, limit }
 	}
 
-	/// Appends raw CESU-8 bytes to `out`, returning `None` if `out.len()` would
+	/// Appends raw WTF-8 bytes to `out`, returning `None` if `out.len()` would
 	/// exceed `self.limit`.
 	///
 	/// Caps `Vec` capacity growth at `self.limit` so bounded writes cannot
@@ -790,7 +790,7 @@ impl<'a> JsonWriter<'a> {
 	}
 }
 
-/// Lightweight cursor over CESU-8 JSON text.
+/// Lightweight cursor over WTF-8 JSON text.
 #[derive(Clone, Copy)]
 struct JsonParser<'a> {
 	/// Unparsed suffix of the input string.
@@ -1439,7 +1439,7 @@ fn scan_str(bytes: &[u8]) -> usize {
 	scan_plain::<false>(bytes)
 }
 
-/// Like [`scan_str`], but also stops at byte `0xED` (the CESU-8 lead byte of
+/// Like [`scan_str`], but also stops at byte `0xED` (the WTF-8 lead byte of
 /// `U+D000..=U+DFFF`, which includes all surrogates) so
 /// [`JsonWriter::push_quoted`] can escape unpaired surrogates.
 #[inline(always)]

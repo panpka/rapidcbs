@@ -33,7 +33,7 @@ fn main() -> rcbs::Result<()> {
 ## Features
 
 - **Compatibility modes**: Switch between clean default mode (`CompatFlags::PANPKA`) and bug-for-bug `risuChatParser` compatibility (`CompatFlags::COMPAT`), or combine individual flags (see [Compatibility Flags](#compatibility-flags)).
-- **JS-compatible behavior**: `JsStr` / `JsString` preserve UTF-16 code units (including unpaired surrogates) via CESU-8, with JS-compatible number formatting and JSON array/object operations.
+- **JS-compatible behavior**: `JsStr` / `JsString` preserve UTF-16 code units (including unpaired surrogates) via WTF-8, with JS-compatible number formatting and JSON array/object operations.
 - **Execution limits**: `Budget { depth, alloc }` bounds recursion depth and output growth.
 
 ## Benchmarks

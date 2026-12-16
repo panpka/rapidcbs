@@ -1,91 +1,111 @@
 use super::{Args, Eval};
-use crate::input::Context;
+use crate::input::{BoolContext, Context, ListContext, TextContext};
+use crate::jsimpl::json::ItemsWriter;
 use crate::jsimpl::{self, JsStr, JsString};
 
-pub(super) fn previouscharchat(ctx: &Context) -> Option<Eval<'_>> {
-	// no index: search from last message
-	let end = ctx.chat.current_index.map_or(ctx.chat.msgs.len(), |at| at as usize);
-	before(ctx, end, "char")
+pub(super) fn previouscharchat(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	let at = ctx.get_curr_index();
+	before(ctx, at, "char")
 }
 
-pub(super) fn previoususerchat(ctx: &Context) -> Option<Eval<'_>> {
-	match ctx.chat.current_index {
-		Some(at) => before(ctx, at as usize, "user"),
+pub(super) fn previoususerchat(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	match ctx.get_curr_index() {
+		Some(at) => before(ctx, Some(at), "user"),
 		None => Some(Eval::borrowed(JsStr::from_str(""))),
 	}
 }
 
-pub(super) fn lastmessage(ctx: &Context) -> Option<Eval<'_>> {
+pub(super) fn lastmessage(ctx: &mut dyn Context) -> Option<Eval<'_>> {
 	// no message: Risu throws
-	Some(Eval::borrowed(&ctx.chat.msgs.last()?.data))
+	let last = ctx.get_list_len(ListContext::MessageTexts)?.checked_sub(1)?;
+	Some(Eval::borrowed(ctx.get_list_item(ListContext::MessageTexts, last)?))
 }
 
-pub(super) fn lastmessageid(ctx: &Context) -> Option<Eval<'static>> {
-	Some(Eval::num(ctx.chat.msgs.len() as f64 - 1.0))
+pub(super) fn lastmessageid(ctx: &mut dyn Context) -> Option<Eval<'static>> {
+	// no chat: Risu throws
+	Some(Eval::num(ctx.get_list_len(ListContext::MessageTexts)? as f64 - 1.0))
 }
 
 pub(super) fn previouschatlog<'a>(
-	ctx: &'a Context,
+	ctx: &'a mut dyn Context,
 	mut args: Args,
 ) -> Option<Eval<'a>> {
 	let at = args.next_num();
-	let msg = ctx.chat.msgs.get(at as usize).filter(|_| jsimpl::is_array_index(at));
-	Some(Eval::borrowed(msg.map_or(JsStr::from_str("Out of range"), |msg| &msg.data)))
+	let text = match jsimpl::is_array_index(at) {
+		true => ctx.get_list_item(ListContext::MessageTexts, at as usize),
+		false => None,
+	};
+	Some(Eval::borrowed(text.unwrap_or(JsStr::from_str("Out of range"))))
 }
 
-pub(super) fn chatindex(ctx: &Context) -> Option<Eval<'static>> {
-	Some(index(ctx.chat.current_index))
+pub(super) fn chatindex(ctx: &mut dyn Context) -> Option<Eval<'static>> {
+	Some(Eval::num(ctx.get_curr_index().map_or(-1.0, |at| at as f64)))
 }
 
-pub(super) fn firstmsgindex(ctx: &Context) -> Option<Eval<'static>> {
-	Some(index(ctx.chat.greeting_index))
+pub(super) fn firstmsgindex(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// no value: Risu throws
+	Some(Eval::borrowed(ctx.get_text(TextContext::GreetingIndex)?))
 }
 
-pub(super) fn role(ctx: &Context) -> Option<Eval<'_>> {
-	let chat = &ctx.chat;
-	let role: &JsStr = match (&chat.current_role, chat.current_index) {
-		(Some(role), _) if !role.is_empty() => role,
-		_ if chat.is_greeting => JsStr::from_str("char"),
+pub(super) fn role<'a>(
+	ctx: &'a mut dyn Context,
+	out: &mut JsString,
+) -> Option<Eval<'a>> {
+	if let Some(role) = ctx.get_text(TextContext::CurrentRole)
+		&& !role.is_empty()
+	{
+		out.push_str(role);
+		return Some(Eval::Scratch);
+	}
+	let role = if ctx.get_bool(BoolContext::IsGreeting) {
+		JsStr::from_str("char")
+	} else if let Some(at) = ctx.get_curr_index() {
 		// bad index: Risu throws
-		(_, Some(at)) => &chat.msgs.get(at as usize)?.role,
-		_ => chat.default_role.as_deref().unwrap_or(JsStr::from_str("null")),
+		ctx.get_list_item(ListContext::MessageRoles, at)?
+	} else {
+		ctx.get_text(TextContext::DefaultRole).unwrap_or(JsStr::from_str("null"))
 	};
 	Some(Eval::borrowed(role))
 }
 
-pub(super) fn isfirstmsg(ctx: &Context) -> Option<Eval<'static>> {
-	Some(Eval::bool(ctx.chat.is_greeting))
+pub(super) fn isfirstmsg(ctx: &mut dyn Context) -> Option<Eval<'static>> {
+	Some(Eval::bool(ctx.get_bool(BoolContext::IsGreeting)))
 }
 
 pub(super) fn messageunixtimearray(
-	ctx: &Context,
+	ctx: &mut dyn Context,
 	limit: usize,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	// `makeArray` of `String(time ?? 0)`
-	out.push_str("[");
-	for (i, msg) in ctx.chat.msgs.iter().enumerate() {
-		out.push_str(if i == 0 { "\"" } else { ",\"" });
-		jsimpl::push_number(out, msg.time.unwrap_or(0.0));
-		out.push_str("\"");
-		if out.len() > limit {
+	// no chat: Risu throws
+	let len = ctx.get_list_len(ListContext::MessageTexts)?;
+	let Some(mut items) = ItemsWriter::new(out, limit) else {
+		return Some(Eval::Over);
+	};
+	for at in 0..len {
+		// `String(time ?? 0)`
+		if items.push_num(ctx.get_msg_time(at)?.unwrap_or(0.0)).is_none() {
 			return Some(Eval::Over);
 		}
 	}
-	out.push_str("]");
-	Some(Eval::Scratch)
+	Some(if items.finish().is_some() { Eval::Scratch } else { Eval::Over })
 }
 
-fn before<'a>(ctx: &'a Context, end: usize, role: &str) -> Option<Eval<'a>> {
+fn before<'a>(
+	ctx: &'a mut dyn Context,
+	end: Option<usize>,
+	role: &str,
+) -> Option<Eval<'a>> {
+	let len = ctx.get_list_len(ListContext::MessageTexts)?;
+	// no index: search from last message
+	let end = end.unwrap_or(len);
 	// `end` past the list: Risu throws
-	let msgs = ctx.chat.msgs.get(..end)?;
-	let text: &JsStr = match msgs.iter().rfind(|msg| *msg.role == *role) {
-		Some(msg) => &msg.data,
-		None => ctx.greeting()?,
+	if end > len {
+		return None;
+	}
+	let text = match ctx.get_last_msg(JsStr::from_str(role), end) {
+		Some(at) => ctx.get_list_item(ListContext::MessageTexts, at)?,
+		None => ctx.get_text(TextContext::Greeting)?,
 	};
 	Some(Eval::borrowed(text))
-}
-
-fn index(at: Option<u32>) -> Eval<'static> {
-	Eval::num(at.map_or(-1.0, f64::from))
 }

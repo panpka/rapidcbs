@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 
 use super::{Args, Eval};
 use crate::input::Options;
-use crate::jsimpl::json::{self, Item, Prop};
+use crate::jsimpl::json::{self, Item, ItemsWriter, Prop};
 use crate::jsimpl::{self, JsStr, JsString};
 
 pub(super) fn all(args: Args) -> Option<Eval<'static>> {
@@ -342,11 +342,15 @@ fn make_array<'s, 'a: 's>(
 	items: impl IntoIterator<Item = &'s Item<'a>>,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	Some(if json::push_items(out, items, limit).is_some() {
-		Eval::Scratch
-	} else {
-		Eval::Over
-	})
+	let Some(mut writer) = ItemsWriter::new(out, limit) else {
+		return Some(Eval::Over);
+	};
+	for item in items {
+		if writer.push_item(item).is_none() {
+			return Some(Eval::Over);
+		}
+	}
+	Some(if writer.finish().is_some() { Eval::Scratch } else { Eval::Over })
 }
 
 fn join_with(

@@ -19,7 +19,7 @@ use crate::jsimpl::{JsStr, JsString};
 pub fn render<'src>(
 	src: &'src JsStr,
 	opt: &Options,
-	ctx: &mut Context,
+	ctx: &mut dyn Context,
 ) -> Result<Cow<'src, JsStr>> {
 	let Some((head, tail)) = lexer::split_open(src) else {
 		return Ok(Cow::Borrowed(src));

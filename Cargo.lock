@@ -157,7 +157,6 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "pka-rapidcbs"
 version = "0.2.1"
 dependencies = [
- "jiff",
  "memchr",
  "rustc-hash",
  "ryu-js",
@@ -304,7 +303,9 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "jiff",
  "pka-rapidcbs",
+ "rustc-hash",
  "serde_json",
 ]
 

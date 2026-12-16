@@ -10,7 +10,7 @@ use crate::jsimpl::{self, JsStr, JsString};
 
 pub(super) struct State<'eng> {
 	pub(super) opt: &'eng Options,
-	pub(super) ctx: &'eng mut Context,
+	pub(super) ctx: &'eng mut dyn Context,
 	pub(super) buf: Buffer<'eng>,
 	pub(super) tmp: JsString,
 	pub(super) funcs: Funcs,
@@ -21,7 +21,7 @@ pub(super) struct State<'eng> {
 impl<'eng> State<'eng> {
 	pub(super) fn new(
 		opt: &'eng Options,
-		ctx: &'eng mut Context,
+		ctx: &'eng mut dyn Context,
 		buf: Buffer<'eng>,
 	) -> Self {
 		Self {

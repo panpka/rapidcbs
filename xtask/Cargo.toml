@@ -5,5 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+jiff.workspace = true
 rcbs = { package = "pka-rapidcbs", path = ".." }
+rustc-hash.workspace = true
 serde_json.workspace = true

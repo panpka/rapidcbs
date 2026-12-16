@@ -10,7 +10,7 @@ use crate::engine::frame::Frame;
 use crate::engine::lexer::{self, Token};
 use crate::engine::state::State;
 use crate::error::Result;
-use crate::input::{CompatFlags, RISU_SCOPE_LIMIT, Variables};
+use crate::input::{CompatFlags, Context, RISU_SCOPE_LIMIT};
 use crate::jsimpl::{self, JsStr, JsString};
 
 const SCAN_ROOM: usize = RISU_SCOPE_LIMIT / 2;
@@ -45,7 +45,7 @@ impl Block {
 		)
 	}
 
-	fn resolve(vars: &Variables, tag: &JsStr) -> Option<Self> {
+	fn resolve(ctx: &mut dyn Context, tag: &JsStr) -> Option<Self> {
 		if !tag.starts_with("#") {
 			return None;
 		}
@@ -58,7 +58,7 @@ impl Block {
 					(true, false) => Self::Parse,
 				}
 			}
-			t if t.starts_with("#when") => when::eval(vars, &t["#when".len()..]),
+			t if t.starts_with("#when") => when::eval(ctx, &t["#when".len()..]),
 			t if t == "#pure" => Self::Pure,
 			t if t == "#pure_display" || t == "#puredisplay" => Self::PureDisplay,
 			t if t == "#code" => Self::Code,
@@ -94,7 +94,7 @@ pub(super) fn open(state: &mut State<'_>, frame: &mut Frame<'_>, start: usize) {
 		}
 		return;
 	}
-	let Some(block) = Block::resolve(&state.ctx.vars, dat) else {
+	let Some(block) = Block::resolve(state.ctx, dat) else {
 		return state.buf.push("}}"); // keep as text
 	};
 	let block = match block {

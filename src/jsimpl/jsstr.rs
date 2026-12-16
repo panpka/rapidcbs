@@ -1411,3 +1411,783 @@ enum Matches {
 	Bytes { len: usize, at: Vec<usize> },
 	Units { units: Vec<u16>, len: usize, at: Vec<usize> },
 }
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	const ITERATIONS: usize = if cfg!(miri) { 10 } else { 200 };
+
+	const EDGES: &[u16] = &[
+		0x0000, 0x0061, 0x007F, 0x0080, 0x00E9, 0x07FF, 0x0800, 0x20AC, 0xD000, 0xD7FF,
+		0xD800, 0xD83D, 0xDBFF, 0xDC00, 0xDE00, 0xDFFF, 0xE000, 0xFFFF,
+	];
+
+	const SEARCH: &[u16] = &[0x61, 0x62, 0xE9, 0xD83D, 0xDE00];
+
+	const JS_WHITESPACE: &[u16] = &[
+		0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x00A0, 0x1680, 0x2000, 0x2001,
+		0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x2028,
+		0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF,
+	];
+
+	fn all_units() -> Vec<u16> {
+		#[cfg(miri)]
+		return EDGES.to_vec();
+		#[cfg(not(miri))]
+		(0..=u16::MAX).collect()
+	}
+
+	fn js_index(pos: f64, len: usize) -> Option<usize> {
+		let i = super::super::to_int_or_inf(pos);
+		(0.0 <= i && i < len as f64).then_some(i as usize)
+	}
+
+	fn code_point_at_ref(u: &[u16], pos: f64) -> Option<CodePoint> {
+		let i = js_index(pos, u.len())?;
+		let first = u[i];
+		if (0xD800..=0xDBFF).contains(&first)
+			&& let Some(&second) = u.get(i + 1)
+			&& (0xDC00..=0xDFFF).contains(&second)
+		{
+			return Some(CodePoint::from_surrogate_pair(first, second));
+		}
+		Some(CodePoint::from(first))
+	}
+
+	fn well_formed_ref(u: &[u16]) -> Vec<u16> {
+		let mut out = Vec::with_capacity(u.len());
+		let mut i = 0;
+		while i < u.len() {
+			let a = u[i];
+			if (0xD800..=0xDBFF).contains(&a)
+				&& let Some(&b) = u.get(i + 1)
+				&& (0xDC00..=0xDFFF).contains(&b)
+			{
+				out.extend_from_slice(&[a, b]);
+				i += 2;
+			} else if (0xD800..=0xDFFF).contains(&a) {
+				out.push(0xFFFD);
+				i += 1;
+			} else {
+				out.push(a);
+				i += 1;
+			}
+		}
+		out
+	}
+
+	struct Rng(u64);
+
+	impl Rng {
+		fn new() -> Self {
+			Self(0x5EED_CAFE_BABE_1234)
+		}
+
+		fn next(&mut self) -> u64 {
+			let mut x = self.0;
+			x ^= x << 13;
+			x ^= x >> 7;
+			x ^= x << 17;
+			self.0 = x;
+			x
+		}
+
+		fn below(&mut self, n: usize) -> usize {
+			(self.next() as usize) % n
+		}
+
+		fn pick(&mut self, alphabet: &[u16], max_len: usize) -> Vec<u16> {
+			let len = self.below(max_len + 1);
+			(0..len).map(|_| alphabet[self.below(alphabet.len())]).collect()
+		}
+
+		fn text(&mut self, max_len: usize) -> Vec<u16> {
+			self.pick(EDGES, max_len)
+		}
+
+		fn slice_of(&mut self, hay: &[u16], max_len: usize) -> Vec<u16> {
+			if hay.is_empty() {
+				return Vec::new();
+			}
+			let start = self.below(hay.len());
+			let len = self.below((hay.len() - start).min(max_len) + 1);
+			hay[start..start + len].to_vec()
+		}
+	}
+
+	fn matches_ref(hay: &[u16], pat: &[u16]) -> Vec<usize> {
+		if pat.is_empty() {
+			return (0..=hay.len()).collect();
+		}
+		let mut out = Vec::new();
+		let mut i = 0;
+		while i + pat.len() <= hay.len() {
+			if hay[i..].starts_with(pat) {
+				out.push(i);
+				i += pat.len();
+			} else {
+				i += 1;
+			}
+		}
+		out
+	}
+
+	fn split_ref(hay: &[u16], pat: &[u16]) -> Vec<Vec<u16>> {
+		if pat.is_empty() {
+			return hay.iter().map(|&u| vec![u]).collect();
+		}
+		let mut parts = Vec::new();
+		let mut last = 0;
+		for start in matches_ref(hay, pat) {
+			parts.push(hay[last..start].to_vec());
+			last = start + pat.len();
+		}
+		parts.push(hay[last..].to_vec());
+		parts
+	}
+
+	fn substitute_ref(hay: &[u16], at: usize, len: usize, to: &[u16]) -> Vec<u16> {
+		let mut out = Vec::new();
+		let mut i = 0;
+		while i < to.len() {
+			if to[i] == u16::from(b'$') {
+				match to.get(i + 1).copied() {
+					Some(x) if x == u16::from(b'$') => {
+						out.push(u16::from(b'$'));
+						i += 2;
+					}
+					Some(x) if x == u16::from(b'&') => {
+						out.extend_from_slice(&hay[at..at + len]);
+						i += 2;
+					}
+					Some(x) if x == u16::from(b'`') => {
+						out.extend_from_slice(&hay[..at]);
+						i += 2;
+					}
+					Some(x) if x == u16::from(b'\'') => {
+						out.extend_from_slice(&hay[at + len..]);
+						i += 2;
+					}
+					_ => {
+						out.push(u16::from(b'$'));
+						i += 1;
+					}
+				}
+			} else {
+				out.push(to[i]);
+				i += 1;
+			}
+		}
+		out
+	}
+
+	fn replace_all_ref(hay: &[u16], from: &[u16], to: &[u16]) -> Vec<u16> {
+		let mut out = Vec::new();
+		let mut last = 0;
+		for at in matches_ref(hay, from) {
+			out.extend_from_slice(&hay[last..at]);
+			out.extend_from_slice(&substitute_ref(hay, at, from.len(), to));
+			last = at + from.len();
+		}
+		out.extend_from_slice(&hay[last..]);
+		out
+	}
+
+	#[test]
+	fn js_str_as_str_and_lossy() {
+		// valid UTF-8 (including astral and `U+D000..=U+D7FF`) borrows directly
+		for text in ["", "plain", "é€", "😀", "a😀b", "\u{D000}\u{D7FF}", "\u{10FFFF}"]
+		{
+			let s = JsStr::from_str(text);
+			assert_eq!(s.as_str(), Some(text));
+			assert_eq!(s.to_string_lossy(), Cow::Borrowed(text));
+		}
+
+		// any lone surrogate -> `as_str() == None`, `to_string_lossy()` replaces with `U+FFFD`
+		for lone in [0xD800u16, 0xD83D, 0xDBFF, 0xDC00, 0xDE00, 0xDFFF] {
+			let s = JsString::from_utf16(&[0x61, lone, 0x62]);
+			assert_eq!(s.as_str(), None, "{lone:#x}");
+			assert_eq!(s.to_string_lossy(), Cow::<str>::Owned("a\u{FFFD}b".into()));
+		}
+
+		// reversed surrogate pair is two lone surrogates
+		let rev = JsString::from_utf16(&[0x61, 0xDE00, 0xD83D, 0x62]);
+		assert_eq!(rev.as_str(), None);
+		assert_eq!(rev.to_string_lossy(), "a\u{FFFD}\u{FFFD}b");
+	}
+
+	#[test]
+	fn js_str_boundaries_and_get() {
+		// `a` (1) | `€` (3) | `😀` (4) = 8 bytes
+		let s = JsString::from("a€😀");
+		let starts = [0, 1, 4, 8];
+		let boundaries: Vec<usize> =
+			(0..=10).filter(|&at| s.is_code_point_boundary(at)).collect();
+		assert_eq!(boundaries, starts);
+		let floors: Vec<usize> =
+			(0..=10).map(|at| s.floor_code_point_boundary(at)).collect();
+		assert_eq!(floors, [0, 1, 1, 1, 4, 4, 4, 4, 8, 8, 8]);
+
+		for start in 0..=9 {
+			for end in 0..=9 {
+				let ok = start <= end && starts.contains(&start) && starts.contains(&end);
+				assert_eq!(s.get(start..end).is_some(), ok, "{start}..{end}");
+			}
+		}
+
+		// lone surrogate is 3 bytes: `a` (1) | `\uD83D` (3) | `b` (1) = 5 bytes
+		let lone = JsString::from_utf16(&[0x61, 0xD83D, 0x62]);
+		let lone_bounds: Vec<usize> =
+			(0..=6).filter(|&at| lone.is_code_point_boundary(at)).collect();
+		assert_eq!(lone_bounds, [0, 1, 4, 5]);
+
+		let empty = JsStr::from_str("");
+		assert!(empty.is_code_point_boundary(0));
+		assert!(!empty.is_code_point_boundary(1));
+		assert_eq!(empty.floor_code_point_boundary(5), 0);
+	}
+
+	#[test]
+	fn js_str_code_points_and_code_units() {
+		// 1-byte, 2-byte, 3-byte, lone lead, 4-byte, lone trail
+		let raw = [0x61, 0xE9, 0x20AC, 0xD800, 0xD83D, 0xDE00, 0xDC00];
+		let s = JsString::from_utf16(&raw);
+
+		let expected_cps = [
+			CodePoint::from_char('a'),
+			CodePoint::from_char('é'),
+			CodePoint::from_char('€'),
+			CodePoint::from(0xD800),
+			CodePoint::from_char('😀'),
+			CodePoint::from(0xDC00),
+		];
+		let fwd: Vec<CodePoint> = s.code_points().collect();
+		let mut rev: Vec<CodePoint> = s.code_points().rev().collect();
+		rev.reverse();
+		assert_eq!(fwd, expected_cps);
+		assert_eq!(rev, expected_cps);
+		assert_eq!(s.to_utf16(), raw);
+
+		// `FromIterator` and `Extend` round-trip
+		let from_cps: JsString = expected_cps.into_iter().collect();
+		assert_eq!(from_cps, s);
+		let from_u16: JsString = raw.into_iter().collect();
+		assert_eq!(from_u16, s);
+		let from_parts: JsString = JsString::from("a,b,c").split(",").collect();
+		assert_eq!(from_parts, *"abc");
+		let mut built: JsString = "x".chars().collect();
+		built.extend("yé😀".chars());
+		built.extend([0xDC00]);
+		built.extend([JsStr::from_str("z")]);
+		assert_eq!(built.to_utf16(), [0x78, 0x79, 0xE9, 0xD83D, 0xDE00, 0xDC00, 0x7A]);
+	}
+
+	#[test]
+	fn js_str_debug_display_and_write() {
+		use std::fmt::Write;
+
+		let s = JsString::from_utf16(&[0x61, 0x22, 0xD800, 0xD83D, 0xDE00, 0x0A]);
+		assert_eq!(format!("{s:?}"), r#""a\"\u{d800}😀\n""#);
+		assert_eq!(format!("{s}"), "a\"\u{FFFD}😀\n");
+		assert_eq!(format!("{:?}", &*s), format!("{s:?}"));
+
+		let mut out = JsString::new();
+		write!(out, "{}-{}", 42, "😀").unwrap();
+		out.write_char('😀').unwrap();
+		assert_eq!(out, JsString::from("42-😀😀"));
+	}
+
+	#[test]
+	fn js_str_slicing_panics() {
+		use std::hint::black_box;
+		use std::panic::catch_unwind;
+
+		fn euro() -> JsString {
+			JsString::from("€")
+		}
+
+		fn emoji() -> JsString {
+			JsString::from("😀")
+		}
+
+		let cases: &[(&str, fn())] = &[
+			("index mid", || _ = black_box(&euro()[0..2])),
+			("index from mid", || _ = black_box(&euro()[1..])),
+			("index to mid", || _ = black_box(&euro()[..2])),
+			("index past end", || _ = black_box(&euro()[0..4])),
+			("index inverted", || {
+				let (start, end) = black_box((3, 0));
+				_ = black_box(&euro()[start..end]);
+			}),
+			("index mid astral", || _ = black_box(&emoji()[0..2])),
+			("truncate", || euro().truncate(1)),
+			("replace_range", || euro().replace_range(1..2, "x")),
+			("split_off", || _ = euro().split_off(1)),
+		];
+		for &(name, case) in cases {
+			assert!(catch_unwind(case).is_err(), "{name} did not panic");
+		}
+	}
+
+	#[test]
+	fn js_string_from_str_and_bytes() {
+		assert_eq!(JsString::new().as_bytes(), b"");
+		assert_eq!(JsString::from("aé€😀").as_bytes(), "aé€😀".as_bytes());
+		assert_eq!(JsStr::from_str("a😀").as_bytes(), "a😀".as_bytes());
+
+		// `From<String>` reuses buffer even for astral chars
+		let text = String::from("héllo😀");
+		let ptr = text.as_ptr();
+		let s = JsString::from(text);
+		assert_eq!(s.as_bytes().as_ptr(), ptr);
+
+		// lone surrogates encode as 3-byte WTF-8
+		assert_eq!(JsString::from_utf16(&[0xD83D]).as_bytes(), b"\xED\xA0\xBD");
+		assert_eq!(JsString::from_utf16(&[0xDE00]).as_bytes(), b"\xED\xB8\x80");
+		// paired surrogates merge into 4-byte UTF-8
+		assert_eq!(JsString::from_utf16(&[0xD83D, 0xDE00]).as_bytes(), "😀".as_bytes());
+
+		// `From`, `AsRef`, `PartialEq<str>`, `PartialOrd`, `Hash` + `Borrow`
+		let q = JsString::from(JsStr::from_str("q"));
+		assert!(q == *"q" && *"q" == q && *"q" == *q);
+		assert_eq!(JsString::from(Cow::Borrowed(JsStr::from_str("w"))), *"w");
+		let owned = String::from("é😀");
+		let as_js: &JsStr = owned.as_ref();
+		assert_eq!(AsRef::<[u8]>::as_ref(as_js), owned.as_bytes());
+		assert_eq!(AsRef::<[u8]>::as_ref(&q), b"q");
+		assert_eq!(
+			JsStr::from_str("a").partial_cmp(JsStr::from_str("b")),
+			Some(Ordering::Less)
+		);
+		let mut map = std::collections::HashMap::new();
+		map.insert(JsString::from("k😀"), 1);
+		assert_eq!(map.get(JsStr::from_str("k😀")), Some(&1));
+	}
+
+	#[test]
+	fn js_string_push_code_point_and_merge() {
+		let mut s = JsString::new();
+		s.push_char('a');
+		s.push_code_unit(0xD83D);
+		assert_eq!(s.as_bytes(), b"a\xED\xA0\xBD");
+		// lead + trail -> 4-byte `😀`
+		s.push_code_unit(0xDE00);
+		assert_eq!(s.as_bytes(), "a😀".as_bytes());
+
+		// non-merging surrogate orders stay separate (3 + 3 bytes)
+		let mut trail_lead = JsString::new();
+		trail_lead.push_code_unit(0xDE00);
+		trail_lead.push_code_unit(0xD83D);
+		assert_eq!(trail_lead.as_bytes(), b"\xED\xB8\x80\xED\xA0\xBD");
+
+		let mut lead_lead = JsString::new();
+		lead_lead.push_code_unit(0xD83D);
+		lead_lead.push_code_unit(0xD83D);
+		assert_eq!(lead_lead.as_bytes(), b"\xED\xA0\xBD\xED\xA0\xBD");
+
+		// lead + lead + trail -> lone lead + 4-byte `😀`
+		lead_lead.push_code_point(CodePoint::from(0xDE00));
+		assert_eq!(lead_lead.as_bytes(), b"\xED\xA0\xBD\xF0\x9F\x98\x80");
+	}
+
+	#[test]
+	fn js_string_push_str_and_merge() {
+		let mut s = JsString::from_utf16(&[0x61, 0xD83D]);
+		s.push_str(&JsString::from_utf16(&[0xDE00, 0x62]));
+		assert_eq!(s.as_bytes(), "a😀b".as_bytes());
+
+		// pushing empty or UTF-8 after lead does not corrupt
+		let mut s = JsString::from_utf16(&[0xD83D]);
+		s.push_str("");
+		assert_eq!(s.as_bytes(), b"\xED\xA0\xBD");
+		s.push_utf8("x");
+		assert_eq!(s.as_bytes(), b"\xED\xA0\xBDx");
+
+		// `push_utf8_lossy` replaces invalid UTF-8 with `U+FFFD`
+		let mut s = JsString::new();
+		s.push_utf8_lossy(b"a\xFFb\xF0\x9F\x98\x80");
+		assert_eq!(s, *"a\u{FFFD}b😀");
+	}
+
+	#[test]
+	fn js_string_editing_and_replace_range() {
+		// basic `split_off`, `truncate`, `clear`, `reserve`
+		let mut s = JsString::from("a€😀b");
+		let tail = s.split_off(4);
+		assert_eq!((&*s, &*tail), (JsStr::from_str("a€"), JsStr::from_str("😀b")));
+		s.truncate(1);
+		assert_eq!(s, *"a");
+		s.truncate(99);
+		assert_eq!(s, *"a");
+		// SAFETY: ASCII byte is valid WTF-8.
+		unsafe { s.as_mut_vec().extend_from_slice(b"!") };
+		assert_eq!(s, *"a!");
+		s.reserve(64);
+		assert!(s.capacity() >= 64);
+		s.clear();
+		assert!(s.is_empty());
+
+		// `replace_range`: no merge (fast path)
+		let mut s = JsString::from("a€😀b");
+		s.replace_range(1..4, "xy");
+		assert_eq!(s, *"axy😀b");
+
+		// `replace_range`: left seam merge (`\uD83D` + `\uDE00`)
+		let mut s = JsString::from_utf16(&[0xD83D, 0x78]);
+		s.replace_range(3..4, &JsString::from_utf16(&[0xDE00]));
+		assert_eq!(s.as_bytes(), "😀".as_bytes());
+
+		// `replace_range`: right seam merge (`\uD83D` + `\uDE00`)
+		let mut s = JsString::from_utf16(&[0x78, 0xDE00]);
+		s.replace_range(0..1, &JsString::from_utf16(&[0xD83D]));
+		assert_eq!(s.as_bytes(), "😀".as_bytes());
+
+		// `replace_range`: both seams merge (`\uD83D` + `\uDE00\uD83D` + `\uDE00`)
+		let mut s = JsString::from_utf16(&[0xD83D, 0x78, 0xDE00]);
+		s.replace_range(3..4, &JsString::from_utf16(&[0xDE00, 0xD83D]));
+		assert_eq!(s.as_bytes(), "😀😀".as_bytes());
+
+		// `replace_range`: empty replacement merges neighbors (`\uD83D` + "" + `\uDE00`)
+		let mut s = JsString::from_utf16(&[0xD83D, 0x78, 0xDE00]);
+		s.replace_range(3..4, "");
+		assert_eq!(s.as_bytes(), "😀".as_bytes());
+	}
+
+	#[test]
+	#[should_panic(expected = "byte index 2 is not a code point boundary")]
+	fn slice_mid_code_point_message() {
+		_ = std::hint::black_box(&JsString::from("€")[0..2]);
+	}
+
+	#[test]
+	#[should_panic(expected = "byte index 4 is out of bounds of a 3-byte string")]
+	fn slice_out_of_bounds_message() {
+		_ = std::hint::black_box(&JsString::from("€")[0..4]);
+	}
+
+	#[test]
+	#[should_panic(expected = "slice index starts at 3 but ends at 1")]
+	fn slice_inverted_message() {
+		let (start, end) = std::hint::black_box((3, 1));
+		_ = std::hint::black_box(&JsString::from("€")[start..end]);
+	}
+
+	#[test]
+	fn code_point_basics() {
+		assert_eq!(CodePoint::from_u32(0).map(CodePoint::to_u32), Some(0));
+		assert_eq!(CodePoint::from_u32(0xD800).map(CodePoint::to_u32), Some(0xD800));
+		assert_eq!(CodePoint::from_u32(0x10FFFF).map(CodePoint::to_u32), Some(0x10FFFF));
+		assert_eq!(CodePoint::from_u32(0x110000), None);
+		assert_eq!(CodePoint::from_u32(u32::MAX), None);
+
+		let a = CodePoint::from_char('a');
+		assert_eq!(CodePoint::from('a'), a);
+		assert_eq!(a.to_char(), Some('a'));
+		assert_eq!(a.to_char_lossy(), 'a');
+		assert_eq!(a.to_lead_surrogate(), None);
+		assert_eq!(a.to_trail_surrogate(), None);
+
+		let lead = CodePoint::from(0xD83D);
+		// SAFETY: `0xD83D <= 0x10FFFF`.
+		assert_eq!(unsafe { CodePoint::from_u32_unchecked(0xD83D) }, lead);
+		assert_eq!(lead.to_char(), None);
+		assert_eq!(lead.to_char_lossy(), char::REPLACEMENT_CHARACTER);
+		assert_eq!(lead.to_lead_surrogate(), Some(0xD83D));
+		assert_eq!(lead.to_trail_surrogate(), None);
+
+		let trail = CodePoint::from(0xDE00);
+		assert_eq!(trail.to_char(), None);
+		assert_eq!(trail.to_char_lossy(), char::REPLACEMENT_CHARACTER);
+		assert_eq!(trail.to_lead_surrogate(), None);
+		assert_eq!(trail.to_trail_surrogate(), Some(0xDE00));
+
+		let emoji = CodePoint::from_char('😀');
+		assert_eq!(emoji.to_char(), Some('😀'));
+		assert_eq!(emoji.len_wtf8(), 4);
+		assert_eq!(emoji.to_surrogate_pair(), Some((0xD83D, 0xDE00)));
+		assert_eq!(format!("{lead:?}"), "U+D83D");
+		assert_eq!(format!("{a:?}"), "U+0061");
+	}
+
+	#[test]
+	fn len_code_units_counts_every_unit() {
+		for unit in all_units() {
+			assert_eq!(JsString::from_utf16(&[unit]).len_code_units(), 1, "{unit:#x}");
+		}
+		for len in 0..=40 {
+			let u: Vec<u16> = EDGES.iter().copied().cycle().take(len).collect();
+			assert_eq!(JsString::from_utf16(&u).len_code_units(), len);
+		}
+	}
+
+	#[test]
+	fn unit_index_matches_spec() {
+		let mut rng = Rng::new();
+		let edges = [f64::NAN, -0.5, 0.5, f64::INFINITY, f64::NEG_INFINITY, 1e300];
+		for _ in 0..ITERATIONS {
+			let u = rng.text(40);
+			let s = JsString::from_utf16(&u);
+			assert_eq!(s.len_code_units(), u.len(), "{s:?}");
+			for pos in (-2..u.len() as i32 + 2).map(f64::from).chain(edges) {
+				let unit = js_index(pos, u.len()).map(|i| u[i]);
+				assert_eq!(
+					s.char_at_js(pos).to_utf16(),
+					Vec::from_iter(unit),
+					"{s:?}[{pos}]"
+				);
+				match unit {
+					Some(unit) => assert_eq!(s.code_unit_at(pos), f64::from(unit)),
+					None => assert!(s.code_unit_at(pos).is_nan(), "{s:?}[{pos}]"),
+				}
+				assert_eq!(
+					s.code_point_at(pos),
+					code_point_at_ref(&u, pos),
+					"{s:?}[{pos}]"
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn well_formed_matches_spec() {
+		let mut rng = Rng::new();
+		for _ in 0..ITERATIONS {
+			let u = rng.text(24);
+			let s = JsString::from_utf16(&u);
+			let fixed = well_formed_ref(&u);
+			assert_eq!(s.is_well_formed(), fixed == u, "{s:?}");
+			let out = s.to_well_formed();
+			assert_eq!(matches!(out, Cow::Borrowed(_)), fixed == u, "{s:?}");
+			assert_eq!(out.to_utf16(), fixed, "{s:?}");
+			assert!(out.is_well_formed());
+		}
+		// `U+D000..=U+D7FF` are not surrogates
+		assert!(JsString::from_utf16(&[0xD7FF, 0xD000]).is_well_formed());
+		assert!(JsString::from("😀").is_well_formed());
+	}
+
+	#[test]
+	fn search_matches_reference() {
+		let emoji = JsString::from("😀");
+		let lead = JsString::from_utf16(&[0xD83D]);
+		let trail = JsString::from_utf16(&[0xDE00]);
+		assert!(emoji.contains(&lead));
+		assert!(emoji.contains(&trail));
+		assert!(emoji.starts_with(&lead));
+		assert!(!emoji.starts_with(&trail));
+		assert!(emoji.ends_with(&trail));
+		assert!(!emoji.ends_with(&lead));
+
+		let mut rng = Rng::new();
+		for _ in 0..ITERATIONS {
+			let hay = rng.pick(SEARCH, 40);
+			let pat = if rng.below(2) == 0 {
+				rng.slice_of(&hay, 12)
+			} else {
+				rng.pick(SEARCH, 12)
+			};
+			let s = JsString::from_utf16(&hay);
+			let p = JsString::from_utf16(&pat);
+			let hits = matches_ref(&hay, &pat);
+			assert_eq!(s.contains(&p), !hits.is_empty(), "{s:?} / {p:?}");
+			assert_eq!(s.starts_with(&p), hay.starts_with(&pat), "{s:?} / {p:?}");
+			assert_eq!(s.ends_with(&p), hay.ends_with(&pat), "{s:?} / {p:?}");
+
+			if let Some(pat_str) = p.as_str() {
+				let unit_at = |byte: usize| s[..byte].len_code_units();
+				let first = if pat.is_empty() {
+					Some(0)
+				} else {
+					hay.windows(pat.len()).position(|w| w == pat)
+				};
+				let last = if pat.is_empty() {
+					Some(hay.len())
+				} else {
+					hay.windows(pat.len()).rposition(|w| w == pat)
+				};
+				assert_eq!(s.find(pat_str).map(unit_at), first, "{s:?} / {pat_str:?}");
+				assert_eq!(s.rfind(pat_str).map(unit_at), last, "{s:?} / {pat_str:?}");
+				assert_eq!(
+					s.strip_prefix(pat_str).map(JsStr::to_utf16),
+					hay.strip_prefix(pat.as_slice()).map(<[u16]>::to_vec)
+				);
+				assert_eq!(
+					s.strip_suffix(pat_str).map(JsStr::to_utf16),
+					hay.strip_suffix(pat.as_slice()).map(<[u16]>::to_vec)
+				);
+				let halves = |i: usize| (hay[..i].to_vec(), hay[i + pat.len()..].to_vec());
+				let pair = |(a, b): (&JsStr, &JsStr)| (a.to_utf16(), b.to_utf16());
+				assert_eq!(s.split_once(pat_str).map(pair), first.map(halves));
+				assert_eq!(s.rsplit_once(pat_str).map(pair), last.map(halves));
+			}
+		}
+	}
+
+	#[test]
+	fn split_matches_spec() {
+		for (text, pat) in
+			[(",a,", ","), ("", ","), ("", ""), ("aaa", "aa"), ("a😀b", "")]
+		{
+			let s = JsString::from(text);
+			let got: Vec<Vec<u16>> =
+				s.split_js(JsStr::from_str(pat)).iter().map(|p| p.to_utf16()).collect();
+			let hay: Vec<u16> = text.encode_utf16().collect();
+			let sep: Vec<u16> = pat.encode_utf16().collect();
+			assert_eq!(got, split_ref(&hay, &sep), "{text:?}.split_js({pat:?})");
+		}
+		// `split("")` splits by code point (1/2/3/4-byte), and `""` yields empty
+		assert_eq!(JsStr::from_str("").split("").next(), None);
+		let cp_parts: Vec<&JsStr> = JsStr::from_str("aé€😀").split("").collect();
+		assert_eq!(
+			cp_parts,
+			[
+				JsStr::from_str("a"),
+				JsStr::from_str("é"),
+				JsStr::from_str("€"),
+				JsStr::from_str("😀"),
+			]
+		);
+		// splitting astral char on a lone surrogate
+		let emoji = JsString::from("😀");
+		assert_eq!(
+			emoji.split_js(&JsString::from_utf16(&[0xD83D])),
+			[
+				Cow::<JsStr>::Owned(JsString::new()),
+				Cow::Owned(JsString::from_utf16(&[0xDE00])),
+			]
+		);
+
+		let mut rng = Rng::new();
+		for _ in 0..ITERATIONS {
+			let hay = rng.pick(SEARCH, 30);
+			let pat =
+				if rng.below(2) == 0 { rng.slice_of(&hay, 3) } else { rng.pick(SEARCH, 2) };
+			let s = JsString::from_utf16(&hay);
+			let p = JsString::from_utf16(&pat);
+			let got: Vec<Vec<u16>> = s.split_js(&p).iter().map(|x| x.to_utf16()).collect();
+			assert_eq!(got, split_ref(&hay, &pat), "{s:?} / {pat:x?}");
+			if let Some(pat_str) = p.as_str()
+				&& !pat_str.is_empty()
+			{
+				let aligned: Vec<Vec<u16>> =
+					s.split(pat_str).map(JsStr::to_utf16).collect();
+				assert_eq!(aligned, got, "{s:?}.split({pat_str:?})");
+			}
+		}
+	}
+
+	#[test]
+	fn js_split_traits() {
+		let s = JsString::from("a,b");
+		let mut split = s.split(",");
+		assert_eq!(format!("{split:?}"), r#"JsSplit { rest: Some("a,b"), pat: "," }"#);
+		let copy = split.clone();
+		assert_eq!(split.by_ref().count(), 2);
+		assert_eq!(split.next(), None);
+		assert_eq!(split.next(), None);
+		assert_eq!(
+			copy.collect::<Vec<_>>(),
+			[JsStr::from_str("a"), JsStr::from_str("b")]
+		);
+	}
+
+	#[test]
+	fn replace_all_matches_reference() {
+		// replacing lead half of `😀` with lead half re-merges into 4-byte `😀`
+		let lead = JsString::from_utf16(&[0xD83D]);
+		let remerged = JsString::from("😀").replace_all(&lead, &lead);
+		assert_eq!(remerged.as_bytes(), "😀".as_bytes());
+
+		// `$`, `&`, `` ` ``, `'`, `1`, `<` build every `$` form
+		let to_units = [0x61, 0xE9, 0xD83D, 0x24, 0x24, 0x26, 0x60, 0x27, 0x31, 0x3C];
+		let mut rng = Rng::new();
+		for _ in 0..(ITERATIONS / 5).max(1) {
+			let hay = rng.pick(SEARCH, 300);
+			let from = match rng.below(8) {
+				0 => Vec::new(),
+				1..4 => rng.slice_of(&hay, 3),
+				_ => rng.pick(SEARCH, 2),
+			};
+			let to = rng.pick(&to_units, 4);
+			let s = JsString::from_utf16(&hay);
+			let f = JsString::from_utf16(&from);
+			let t = JsString::from_utf16(&to);
+			let out = s.replace_all(&f, &t);
+			assert_eq!(
+				out.to_utf16(),
+				replace_all_ref(&hay, &from, &to),
+				"{f:?} -> {t:?}"
+			);
+
+			let replacer = Replacer::new(&s, &f);
+			assert_eq!(replacer.is_empty(), matches_ref(&hay, &from).is_empty());
+			let mut direct = JsString::new();
+			replacer.push(&mut direct, &t);
+			assert_eq!(direct, out);
+		}
+	}
+
+	#[test]
+	fn trim_matches_js_whitespace() {
+		let extra = JS_WHITESPACE.iter().copied().chain([0x0085]);
+		for unit in all_units().into_iter().chain(extra) {
+			let ws = JS_WHITESPACE.contains(&unit);
+			let s = JsString::from_utf16(&[unit, unit, 0x78, unit, unit]);
+			let full = s.to_utf16();
+			let kept = |r: Range<usize>| if ws { full[r].to_vec() } else { full.clone() };
+			assert_eq!(s.trim_start().to_utf16(), kept(2..5), "{unit:#x}");
+			assert_eq!(s.trim_end().to_utf16(), kept(0..3), "{unit:#x}");
+			assert_eq!(s.trim().to_utf16(), kept(2..3), "{unit:#x}");
+			assert_eq!(&s[s.trim_range()], s.trim());
+		}
+		let all = JsString::from_utf16(JS_WHITESPACE);
+		assert!(all.trim().is_empty());
+		assert!(all.trim_start().is_empty());
+		assert!(all.trim_end().is_empty());
+		assert_eq!(JsString::from("\u{3000}😀\u{3000}").trim(), JsStr::from_str("😀"));
+	}
+
+	#[test]
+	fn case_mapping_preserves_lone_surrogates() {
+		let runs = ["AΣ", "Bß", "x"];
+		let join = |map: fn(&str) -> String| {
+			let [a, b, c] = runs.map(|run| map(run).encode_utf16().collect::<Vec<_>>());
+			[a, vec![0xD800], b, vec![0xDC00], c].concat()
+		};
+		let s = JsString::from_utf16(&join(str::to_owned));
+		assert_eq!(s.to_lowercase().to_utf16(), join(str::to_lowercase));
+		assert_eq!(s.to_uppercase().to_utf16(), join(str::to_uppercase));
+
+		// leading & trailing lone surrogates (`found == at` and `at == len`)
+		let edge = JsString::from_utf16(&[0xD800, 0x61, 0x41, 0xDC00]);
+		assert_eq!(edge.to_lowercase().to_utf16(), [0xD800, 0x61, 0x61, 0xDC00]);
+		assert_eq!(edge.to_uppercase().to_utf16(), [0xD800, 0x41, 0x41, 0xDC00]);
+
+		// ASCII fast path, UTF-8 path (including astral), and empty
+		for text in ["Hello, World! 123", "Straße ΑΣ 😀", ""] {
+			let s = JsStr::from_str(text);
+			assert_eq!(s.to_lowercase(), JsString::from(text.to_lowercase()));
+			assert_eq!(s.to_uppercase(), JsString::from(text.to_uppercase()));
+		}
+	}
+
+	#[test]
+	fn ordering_matches_utf16() {
+		// UTF-8 would sort `U+FFFF` (EF ..) below `😀` (F0 ..)
+		let emoji = JsString::from("😀");
+		assert!(JsString::from_utf16(&[0xFFFF]) > emoji);
+		// > 8 bytes exercises the SWAR word loop (equal prefix + differing word)
+		assert!(JsString::from("abcdefgh0") < JsString::from("abcdefgh1"));
+		assert!(JsString::from("01234567") < JsString::from("01234568"));
+
+		let mut rng = Rng::new();
+		for _ in 0..ITERATIONS {
+			let a = rng.pick(EDGES, 16);
+			let b = rng.pick(EDGES, 16);
+			let sa = JsString::from_utf16(&a);
+			let sb = JsString::from_utf16(&b);
+			assert_eq!(sa.cmp(&sb), a.cmp(&b), "{a:x?} / {b:x?}");
+			assert_eq!(sa == sb, a == b);
+		}
+	}
+}

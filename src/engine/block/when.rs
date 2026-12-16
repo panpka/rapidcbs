@@ -3,7 +3,7 @@ use std::ops::Range;
 use super::{Block, SkipMode, Stop};
 use crate::engine::frame::Frame;
 use crate::engine::state::State;
-use crate::input::Variables;
+use crate::input::Context;
 use crate::jsimpl::{self, JsStr, JsString};
 
 pub(super) fn close(
@@ -88,7 +88,7 @@ pub(super) fn crop(
 	if keep { kept } else { trim_lines(text, kept) }
 }
 
-pub(super) fn eval(vars: &Variables, rest: &JsStr) -> Block {
+pub(super) fn eval(ctx: &mut dyn Context, rest: &JsStr) -> Block {
 	if let Some(cond) = rest.strip_prefix(" ") {
 		return Block::When { truthy: is_truthy(cond.split(" ").next()), keep: false };
 	}
@@ -98,13 +98,6 @@ pub(super) fn eval(vars: &Variables, rest: &JsStr) -> Block {
 	// `None` is JS `undefined`
 	let bit = |b: bool| Some(JsStr::from_str(if b { "1" } else { "0" }));
 	let float = |s: Option<&JsStr>| s.map_or(f64::NAN, jsimpl::parse_float);
-	let local = |key: Option<&JsStr>| Some(vars.local(key_or_undef(key)));
-	let toggle = |key: Option<&JsStr>| {
-		let mut full = JsString::new();
-		full.push_str("toggle_");
-		full.push_str(key_or_undef(key));
-		Some(vars.global(&full))
-	};
 	let mut stack: Vec<Option<&JsStr>> = rest.split("::").map(Some).collect();
 	let (mut keep, mut legacy) = (false, false);
 	while stack.len() > 1 {
@@ -127,12 +120,12 @@ pub(super) fn eval(vars: &Variables, rest: &JsStr) -> Block {
 			Some("<") => bit(float(stack.pop().flatten()) < float(cond)),
 			Some(">=") => bit(float(stack.pop().flatten()) >= float(cond)),
 			Some("<=") => bit(float(stack.pop().flatten()) <= float(cond)),
-			Some("var") => bit(is_truthy(local(cond))),
-			Some("toggle") => bit(is_truthy(toggle(cond))),
-			Some("vis") => bit(local(stack.pop().flatten()) == cond),
-			Some("visnot") => bit(local(stack.pop().flatten()) != cond),
-			Some("tis") => bit(toggle(stack.pop().flatten()) == cond),
-			Some("tisnot") => bit(toggle(stack.pop().flatten()) != cond),
+			Some("var") => bit(is_truthy(local(ctx, cond))),
+			Some("toggle") => bit(is_truthy(toggle(ctx, cond))),
+			Some("vis") => bit(local(ctx, stack.pop().flatten()) == cond),
+			Some("visnot") => bit(local(ctx, stack.pop().flatten()) != cond),
+			Some("tis") => bit(toggle(ctx, stack.pop().flatten()) == cond),
+			Some("tisnot") => bit(toggle(ctx, stack.pop().flatten()) != cond),
 			_ => bit(is_truthy(cond)),
 		};
 		stack.push(value);
@@ -163,6 +156,17 @@ fn trim_lines(text: &JsStr, mut kept: Range<usize>) -> Range<usize> {
 		kept.end = (kept.start + last).saturating_sub(1).max(kept.start);
 	}
 	kept
+}
+
+fn local<'a>(ctx: &'a mut dyn Context, key: Option<&JsStr>) -> Option<&'a JsStr> {
+	Some(ctx.get_chat_var(key_or_undef(key)).unwrap_or(JsStr::from_str("null")))
+}
+
+fn toggle<'a>(ctx: &'a mut dyn Context, key: Option<&JsStr>) -> Option<&'a JsStr> {
+	let mut full = JsString::new();
+	full.push_str("toggle_");
+	full.push_str(key_or_undef(key));
+	Some(ctx.get_global_var(&full).unwrap_or(JsStr::from_str("null")))
 }
 
 fn key_or_undef(s: Option<&JsStr>) -> &JsStr {

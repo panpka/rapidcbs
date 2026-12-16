@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-use rcbs::{CharContext, Context, HostContext, LLMsContext, UserContext};
+use rcbs::{ListContext, TextContext};
 use serde_json::json;
+
+mod host;
+
+pub use host::{Host, Module};
 
 pub const USER: &str = "Alice";
 pub const CHAR: &str = "Seraphina";
@@ -28,46 +32,67 @@ pub const EMOTIONS: &[&str] = &["smile", "cry"];
 const SCREEN: (u32, u32) = (1024, 768); // happy-dom's default window
 
 // same user, char and variables as the worker
-pub fn context() -> Context {
-	let mut ctx = Context {
-		user: UserContext { name: USER.into(), ..Default::default() },
-		char: CharContext {
-			name: CHAR.into(),
-			personality: PERSONALITY.into(),
-			description: DESCRIPTION.into(),
-			scenario: SCENARIO.into(),
-			example_msg: EXAMPLE_MSG.into(),
-			greetings: vec![FIRST_MSG.into()],
-			emotions: EMOTIONS.iter().map(|&e| e.into()).collect(),
-			..Default::default()
-		},
-		host: HostContext {
-			screen_width: SCREEN.0,
-			screen_height: SCREEN.1,
-			max_context: MAX_CONTEXT,
-			..Default::default()
-		},
-		llms: LLMsContext {
-			main_model: MAIN_MODEL.into(),
-			aux_model: AUX_MODEL.into(),
-			..Default::default()
-		},
-		main_prompt: MAIN_PROMPT.into(),
-		jailbreak: JAILBREAK.into(),
-		global_note: GLOBAL_NOTE.into(),
-		..Default::default()
-	};
+pub fn context() -> Host {
+	let mut host = Host::default();
+	let texts = [
+		(TextContext::UserName, USER),
+		(TextContext::Persona, ""),
+		(TextContext::CharName, CHAR),
+		(TextContext::CharId, ""),
+		(TextContext::Personality, PERSONALITY),
+		(TextContext::Description, DESCRIPTION),
+		(TextContext::Scenario, SCENARIO),
+		(TextContext::ExampleMsg, EXAMPLE_MSG),
+		(TextContext::ChatId, ""),
+		(TextContext::AuthorNote, ""),
+		(TextContext::Greeting, FIRST_MSG),
+		(TextContext::GreetingIndex, "-1"),
+		(TextContext::MainPrompt, MAIN_PROMPT),
+		(TextContext::Jailbreak, JAILBREAK),
+		(TextContext::GlobalNote, GLOBAL_NOTE),
+		(TextContext::Version, ""),
+		(TextContext::Platform, ""),
+		(TextContext::HostLanguage, ""),
+		(TextContext::BrowserLanguage, ""),
+		(TextContext::ModelFullName, ""),
+		(TextContext::ModelShortName, ""),
+		(TextContext::ModelInternalId, ""),
+		(TextContext::MainModel, MAIN_MODEL),
+		(TextContext::AuxModel, AUX_MODEL),
+		(TextContext::ModelFormat, ""),
+		(TextContext::ModelProvider, ""),
+		(TextContext::ModelTokenizer, ""),
+	];
+	for (key, value) in texts {
+		host.set_text(key, value);
+	}
+	host.set_text(TextContext::ScreenWidth, &SCREEN.0.to_string());
+	host.set_text(TextContext::ScreenHeight, &SCREEN.1.to_string());
+	host.set_text(TextContext::MaxContext, &MAX_CONTEXT.to_string());
+	host.set_list(ListContext::Emotions, EMOTIONS);
+	let empty = [
+		ListContext::Messages,
+		ListContext::MessageTexts,
+		ListContext::MessageRoles,
+		ListContext::Displays,
+		ListContext::CharLorebooks,
+		ListContext::ChatLorebooks,
+		ListContext::ModuleLorebooks,
+	];
+	for key in empty {
+		host.set_list(key, &[]);
+	}
 	for line in [DEFAULT_VARS, TEMPLATE_VARS].iter().flat_map(|vars| vars.split('\n')) {
 		let mut parts = line.split('=');
 		if let (Some(key), Some(value)) = (parts.next(), parts.next())
 			&& !key.is_empty()
 			&& !value.is_empty()
 		{
-			ctx.vars.defaults.entry(key.into()).or_insert_with(|| value.into());
+			host.default_vars.entry(key.into()).or_insert_with(|| value.into());
 		}
 	}
-	ctx.vars.globals = GLOBAL_VARS.iter().map(|&(k, v)| (k.into(), v.into())).collect();
-	ctx
+	host.global_vars = GLOBAL_VARS.iter().map(|&(k, v)| (k.into(), v.into())).collect();
+	host
 }
 
 #[derive(Debug, Clone, Copy, Default)]

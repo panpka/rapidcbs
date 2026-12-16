@@ -22,7 +22,7 @@
 //!   [`Item::push_set`].
 //! - [`Prop`]: Result of JavaScript property lookup (`value[key]`).
 //! - [`parse`] and [`count_array`]: Array-specific parsing and element counting.
-//! - [`push_items`], [`push_array`], and [`push_object`]: Bounded JSON builders.
+//! - [`ItemsWriter`], [`push_array`], and [`push_object`]: Bounded JSON builders.
 
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
@@ -454,6 +454,79 @@ impl Prop<'_> {
 	}
 }
 
+/// Builds a JSON array into a buffer one element at a time under a byte limit.
+///
+/// [`Self::new`] writes `[`, each `push_*` method appends one element (with a
+/// leading `,` after the first), and [`Self::finish`] writes `]`. Every step
+/// returns `None` if the output would exceed the configured byte limit.
+///
+/// Matches RisuAI's `makeArray` escaping: top-level string elements replace `::`
+/// with `\u003A\u003A` before quoting so values do not collide with CBS argument
+/// separators.
+pub(crate) struct ItemsWriter<'a> {
+	/// Bounded writer over the target buffer.
+	writer: JsonWriter<'a>,
+	/// Scratch buffer reused for the text of non-string elements.
+	scratch: JsString,
+	/// Whether no element has been appended yet.
+	empty: bool,
+}
+
+impl<'a> ItemsWriter<'a> {
+	/// Opens the array by appending `[` to `out`, allowing at most `limit`
+	/// additional bytes for the whole array.
+	pub(crate) fn new(out: &'a mut JsString, limit: usize) -> Option<Self> {
+		let mut writer = JsonWriter::new(out, limit);
+		writer.push(b"[")?;
+		Some(Self { writer, scratch: JsString::new(), empty: true })
+	}
+
+	/// Closes the array by appending `]`.
+	pub(crate) fn finish(mut self) -> Option<()> {
+		self.writer.push(b"]")
+	}
+
+	/// Appends `s` as a JSON-quoted string element, replacing every `::` with
+	/// the literal `\u003A\u003A` first.
+	pub(crate) fn push_str(&mut self, s: &JsStr) -> Option<()> {
+		self.push_comma()?;
+		if s.contains("::") {
+			return self.writer.push_quoted(&s.replace_all("::", "\\u003A\\u003A"));
+		}
+		self.writer.push_quoted(s)
+	}
+
+	/// Appends `String(x)` as a JSON-quoted string element (see
+	/// [`push_number`]).
+	pub(crate) fn push_num(&mut self, x: f64) -> Option<()> {
+		self.push_comma()?;
+		self.scratch.clear();
+		push_number(&mut self.scratch, x);
+		self.writer.push_quoted(&self.scratch)
+	}
+
+	/// Appends `item` as an element: [`Item::Str`] as [`ItemsWriter::push_str`]
+	/// does, and any other item as its [`Item::push_json`] text.
+	pub(crate) fn push_item(&mut self, item: &Item<'_>) -> Option<()> {
+		if let Item::Str(s) = item {
+			return self.push_str(s);
+		}
+		self.push_comma()?;
+		self.scratch.clear();
+		item.push_json(&mut self.scratch);
+		self.writer.push(self.scratch.as_bytes())
+	}
+
+	/// Appends `,` unless the next element is the first.
+	fn push_comma(&mut self) -> Option<()> {
+		if !self.empty {
+			self.writer.push(b",")?;
+		}
+		self.empty = false;
+		Some(())
+	}
+}
+
 /// Parses a JSON array string into a `Vec` of typed [`Item`] elements.
 ///
 /// Allows leading and trailing JSON whitespace. Returns `None` if `s` is not a
@@ -485,40 +558,6 @@ pub(crate) fn inherited(key: &JsStr) -> Option<Prop<'static>> {
 pub(crate) fn count_array(s: &JsStr) -> Option<usize> {
 	// `Vec<()>` never allocates
 	JsonParser::parse(s, JsonParser::skip_val).map(|items| items.len())
-}
-
-/// Appends a JSON array built from `items` to `out`, returning `None` if the
-/// appended bytes would exceed `limit`.
-///
-/// Matches RisuAI's `makeArray` behavior: for top-level [`Item::Str`] elements,
-/// every `::` is replaced with the literal `\u003A\u003A` before JSON-quoting
-/// so serialized values do not collide with CBS argument separators. Non-string
-/// items are serialized via [`Item::push_json`].
-pub(crate) fn push_items<'s, 'a: 's>(
-	out: &mut JsString,
-	items: impl IntoIterator<Item = &'s Item<'a>>,
-	limit: usize,
-) -> Option<()> {
-	let mut writer = JsonWriter::new(out, limit);
-	let mut json = JsString::new();
-	writer.push(b"[")?;
-	for (i, item) in items.into_iter().enumerate() {
-		if i > 0 {
-			writer.push(b",")?;
-		}
-		match item {
-			Item::Str(s) if s.contains("::") => {
-				writer.push_quoted(&s.replace_all("::", "\\u003A\\u003A"))?;
-			}
-			Item::Str(s) => writer.push_quoted(s)?,
-			_ => {
-				json.clear();
-				item.push_json(&mut json);
-				writer.push(json.as_bytes())?;
-			}
-		}
-	}
-	writer.push(b"]")
 }
 
 /// Appends `items` to `out` as a JSON array of quoted strings (`["..."]`),
@@ -3044,7 +3083,7 @@ mod tests {
 		}
 	}
 
-	/// Verifies exact byte-limit enforcement in [`push_array`], [`push_items`],
+	/// Verifies exact byte-limit enforcement in [`push_array`], [`ItemsWriter`],
 	/// [`push_object`], and [`Item::push_set`] (including early rejection before
 	/// allocating huge sparse array holes).
 	#[test]
@@ -3064,12 +3103,18 @@ mod tests {
 
 			let picked: Vec<&Item<'_>> =
 				(0..rng.below(6)).map(|_| &mixed[rng.below(mixed.len())]).collect();
-			let mut full = JsString::new();
-			push_items(&mut full, picked.iter().copied(), usize::MAX).expect("unbounded");
-			let fits = |limit| {
-				push_items(&mut JsString::new(), picked.iter().copied(), limit).is_some()
+			let times: Vec<f64> = (0..rng.below(4)).map(|i| i as f64 * 1.5e12).collect();
+			let write = |out: &mut JsString, limit| {
+				let mut writer = ItemsWriter::new(out, limit)?;
+				picked.iter().try_for_each(|item| writer.push_item(item))?;
+				items().try_for_each(|s| writer.push_str(s))?;
+				times.iter().try_for_each(|x| writer.push_num(*x))?;
+				writer.finish()
 			};
-			assert_limit(full.len(), fits, "push_items");
+			let mut full = JsString::new();
+			write(&mut full, usize::MAX).expect("unbounded");
+			let fits = |limit| write(&mut JsString::new(), limit).is_some();
+			assert_limit(full.len(), fits, "ItemsWriter");
 			let keys = ["k1", "__proto__", "0", "5"];
 			let values: Vec<_> = items().collect();
 			let pairs =

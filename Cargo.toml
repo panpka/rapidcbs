@@ -42,7 +42,6 @@ readme.workspace = true
 name = "rcbs"
 
 [dependencies]
-jiff.workspace = true
 memchr.workspace = true
 rustc-hash.workspace = true
 ryu-js.workspace = true

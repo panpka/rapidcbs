@@ -60,7 +60,10 @@ impl<T: Copy, const N: usize> Stack<T, N> {
 	}
 }
 
-pub(super) fn calc(ctx: &Context, expr: Option<&JsStr>) -> Option<Eval<'static>> {
+pub(super) fn calc(
+	ctx: &mut dyn Context,
+	expr: Option<&JsStr>,
+) -> Option<Eval<'static>> {
 	Some(Eval::num(eval_expr(ctx, expr?)?))
 }
 
@@ -242,7 +245,7 @@ impl Calc {
 	}
 }
 
-fn feed(ctx: &Context, bytes: &[u8], m: &mut Calc) -> Option<()> {
+fn feed(ctx: &mut dyn Context, bytes: &[u8], m: &mut Calc) -> Option<()> {
 	let mut ops = Stack::new(0);
 	// saved `op_base` for each open `(`
 	let mut groups = Groups::new(0);
@@ -303,8 +306,8 @@ fn feed(ctx: &Context, bytes: &[u8], m: &mut Calc) -> Option<()> {
 					unsafe { std::str::from_utf8_unchecked(&bytes[start..start + len]) };
 				let key: &JsStr = key.as_ref();
 				let raw =
-					if b == b'$' { ctx.vars.local(key) } else { ctx.vars.global(key) };
-				let x = jsimpl::parse_float(raw);
+					if b == b'$' { ctx.get_chat_var(key) } else { ctx.get_global_var(key) };
+				let x = jsimpl::parse_float(raw.unwrap_or(JsStr::from_str("null")));
 				// `replace_vars` turns `NaN` into `0`; `String(-0)` is `"0"`
 				let x = if x.is_nan() || x == 0.0 { 0.0 } else { x };
 				if !jsimpl::is_plain_num(x) {
@@ -467,7 +470,7 @@ fn push_op(op: u16, prec: u8, op_base: usize, ops: &mut Ops, m: &mut Calc) {
 	ops.push(op);
 }
 
-fn eval_expr(ctx: &Context, text: &JsStr) -> Option<f64> {
+fn eval_expr(ctx: &mut dyn Context, text: &JsStr) -> Option<f64> {
 	let mut c = Calc::new();
 	if feed(ctx, text.as_bytes(), &mut c).is_some() {
 		return c.finish();
@@ -508,7 +511,7 @@ fn eval_expr(ctx: &Context, text: &JsStr) -> Option<f64> {
 	eval_flat(ctx, &out)
 }
 
-fn eval_flat(ctx: &Context, text: &JsStr) -> Option<f64> {
+fn eval_flat(ctx: &mut dyn Context, text: &JsStr) -> Option<f64> {
 	let bytes = text.as_bytes();
 	let mut passes = 0;
 	let mut has_ws = false;
@@ -530,10 +533,16 @@ fn eval_flat(ctx: &Context, text: &JsStr) -> Option<f64> {
 	let mut text = Cow::Borrowed(text);
 	if passes != 0 {
 		if passes & CHAT_VAR != 0 {
-			text = Cow::Owned(replace_vars(&text, b'$', |k| ctx.vars.local(k)));
+			text = Cow::Owned(replace_vars(&text, b'$', |k| {
+				jsimpl::parse_float(ctx.get_chat_var(k).unwrap_or(JsStr::from_str("null")))
+			}));
 		}
 		if passes & GLOBAL_VAR != 0 {
-			text = Cow::Owned(replace_vars(&text, b'@', |k| ctx.vars.global(k)));
+			text = Cow::Owned(replace_vars(&text, b'@', |k| {
+				jsimpl::parse_float(
+					ctx.get_global_var(k).unwrap_or(JsStr::from_str("null")),
+				)
+			}));
 		}
 		for (pass, from, to) in OPERATORS {
 			if passes & pass != 0 {
@@ -586,10 +595,10 @@ fn eval_flat(ctx: &Context, text: &JsStr) -> Option<f64> {
 	c.finish()
 }
 
-fn replace_vars<'a>(
+fn replace_vars(
 	text: &JsStr,
 	sigil: u8,
-	var: impl Fn(&JsStr) -> &'a JsStr,
+	mut var: impl FnMut(&JsStr) -> f64,
 ) -> JsString {
 	let bytes = text.as_bytes();
 	let mut out = JsString::with_capacity(text.len());
@@ -606,7 +615,7 @@ fn replace_vars<'a>(
 			continue;
 		}
 		out.push_str(&text[from..start]);
-		let x = jsimpl::parse_float(var(&text[start + 1..at]));
+		let x = var(&text[start + 1..at]);
 		jsimpl::push_number(&mut out, if x.is_nan() { 0.0 } else { x });
 		from = at;
 	}

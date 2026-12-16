@@ -1,72 +1,88 @@
 use super::{Args, Eval};
-use crate::input::Context;
-use crate::jsimpl::json::{self, Item};
+use crate::input::{BoolContext, Context, ListContext, TextContext};
+use crate::jsimpl::json::ItemsWriter;
 use crate::jsimpl::{JsStr, JsString};
 
-pub(super) fn trigger_id(ctx: &Context, out: &mut JsString) -> Option<Eval<'static>> {
-	let Some(id) = &ctx.trigger_id else {
-		return Some(Eval::borrowed(JsStr::from_str("null")));
-	};
-	out.push_str(JsStr::from_str(id));
-	Some(Eval::Scratch)
+pub(super) fn trigger_id(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	Some(Eval::borrowed(
+		ctx.get_text(TextContext::TriggerId).unwrap_or(JsStr::from_str("null")),
+	))
 }
 
-pub(super) fn model(ctx: &Context) -> Option<Eval<'_>> {
-	Some(Eval::borrowed(&ctx.llms.main_model))
+pub(super) fn model(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// no value: Risu throws
+	Some(Eval::borrowed(ctx.get_text(TextContext::MainModel)?))
 }
 
-pub(super) fn axmodel(ctx: &Context) -> Option<Eval<'_>> {
-	Some(Eval::borrowed(&ctx.llms.aux_model))
+pub(super) fn axmodel(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// no value: Risu throws
+	Some(Eval::borrowed(ctx.get_text(TextContext::AuxModel)?))
 }
 
-pub(super) fn jbtoggled(ctx: &Context) -> Option<Eval<'static>> {
-	Some(Eval::bool(ctx.host.jailbreak_on))
+pub(super) fn jbtoggled(ctx: &mut dyn Context) -> Option<Eval<'static>> {
+	Some(Eval::bool(ctx.get_bool(BoolContext::JailbreakOn)))
 }
 
-pub(super) fn maxcontext(ctx: &Context) -> Option<Eval<'static>> {
-	Some(Eval::num(f64::from(ctx.host.max_context)))
+pub(super) fn maxcontext(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// no value: Risu throws
+	Some(Eval::borrowed(ctx.get_text(TextContext::MaxContext)?))
 }
 
-pub(super) fn prefillsupported(ctx: &Context) -> Option<Eval<'static>> {
-	Some(Eval::bool(ctx.llms.can_prefill))
+pub(super) fn prefillsupported(ctx: &mut dyn Context) -> Option<Eval<'static>> {
+	Some(Eval::bool(ctx.get_bool(BoolContext::CanPrefill)))
 }
 
-pub(super) fn screenwidth(ctx: &Context) -> Option<Eval<'static>> {
-	Some(Eval::num(f64::from(ctx.host.screen_width)))
+pub(super) fn screenwidth(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// no value: Risu throws
+	Some(Eval::borrowed(ctx.get_text(TextContext::ScreenWidth)?))
 }
 
-pub(super) fn screenheight(ctx: &Context) -> Option<Eval<'static>> {
-	Some(Eval::num(f64::from(ctx.host.screen_height)))
+pub(super) fn screenheight(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// no value: Risu throws
+	Some(Eval::borrowed(ctx.get_text(TextContext::ScreenHeight)?))
 }
 
 pub(super) fn metadata<'a>(
-	ctx: &'a Context,
+	ctx: &'a mut dyn Context,
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'a>> {
 	// no key: Risu throws
 	let arg = args.next()?;
-	let (host, llms) = (&ctx.host, &ctx.llms);
-	let text: &JsStr = match arg.to_lowercase().as_bytes() {
+	let key = match arg.to_lowercase().as_bytes() {
 		// Risu: parser never knows it is mobile
 		b"mobile" => return Some(Eval::bool(false)),
-		b"local" => return Some(Eval::bool(*host.platform == *"local")),
-		b"node" => return Some(Eval::bool(*host.platform == *"node")),
-		b"risutype" => &host.platform,
-		b"version" => &host.version,
-		b"majorversion" | b"majorver" | b"major" => {
-			host.version.split(".").next().expect("split yields one")
+		b"local" => {
+			let platform = ctx.get_text(TextContext::Platform);
+			return Some(Eval::bool(platform.is_some_and(|p| *p == *"local")));
 		}
-		b"language" | b"locale" | b"lang" => &host.host_language,
-		b"browserlanguage" | b"browserlocale" | b"browserlang" => &host.browser_language,
-		b"modelshortname" => &llms.short_name,
-		b"modelname" => &llms.full_name,
-		b"modelinternalid" => &llms.internal_id,
-		b"modelformat" => &llms.format,
-		b"modelprovider" => &llms.provider,
-		b"modeltokenizer" => &llms.tokenizer,
+		b"node" => {
+			let platform = ctx.get_text(TextContext::Platform);
+			return Some(Eval::bool(platform.is_some_and(|p| *p == *"node")));
+		}
+		b"risutype" => {
+			let platform = ctx.get_text(TextContext::Platform);
+			return Some(Eval::borrowed(platform.unwrap_or(JsStr::from_str("web"))));
+		}
+		b"version" => TextContext::Version,
+		b"majorversion" | b"majorver" | b"major" => {
+			let version = ctx.get_text(TextContext::Version)?;
+			return Some(Eval::borrowed(
+				version.split(".").next().expect("split yields one"),
+			));
+		}
+		b"language" | b"locale" | b"lang" => TextContext::HostLanguage,
+		b"browserlanguage" | b"browserlocale" | b"browserlang" => {
+			TextContext::BrowserLanguage
+		}
+		b"modelshortname" => TextContext::ModelShortName,
+		b"modelname" => TextContext::ModelFullName,
+		b"modelinternalid" => TextContext::ModelInternalId,
+		b"modelformat" => TextContext::ModelFormat,
+		b"modelprovider" => TextContext::ModelProvider,
+		b"modeltokenizer" => TextContext::ModelTokenizer,
 		b"maxcontext" => return maxcontext(ctx),
-		b"imateapot" => JsStr::from_str("🫖"),
+		b"imateapot" => return Some(Eval::borrowed(JsStr::from_str("🫖"))),
 		_ => {
 			out.push_str("Error: ");
 			out.push_str(arg);
@@ -74,76 +90,96 @@ pub(super) fn metadata<'a>(
 			return Some(Eval::Scratch);
 		}
 	};
-	Some(Eval::borrowed(text))
+	// no value: Risu throws
+	Some(Eval::borrowed(ctx.get_text(key)?))
 }
 
 pub(super) fn emotionlist(
-	ctx: &Context,
+	ctx: &mut dyn Context,
 	limit: usize,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	Some(make_array(limit, &ctx.char.emotions, out))
+	make_array(ctx, limit, &[ListContext::Emotions], out)
 }
 
 pub(super) fn assetlist(
-	ctx: &Context,
+	ctx: &mut dyn Context,
 	limit: usize,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	if ctx.char.is_group {
+	if ctx.get_bool(BoolContext::IsGroup) {
 		return Some(Eval::borrowed(JsStr::from_str("")));
 	}
-	// no asset list: Risu throws
-	Some(make_array(limit, ctx.char.assets.as_ref()?, out))
+	make_array(ctx, limit, &[ListContext::Assets], out)
 }
 
 pub(super) fn chardisplayasset(
-	ctx: &Context,
+	ctx: &mut dyn Context,
 	limit: usize,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	Some(make_array(limit, &ctx.char.displays, out))
+	make_array(ctx, limit, &[ListContext::Displays], out)
 }
 
-pub(super) fn moduleenabled(ctx: &Context, mut args: Args) -> Option<Eval<'static>> {
+pub(super) fn moduleenabled(
+	ctx: &mut dyn Context,
+	mut args: Args,
+) -> Option<Eval<'static>> {
 	// no arg matches a module with no namespace
-	let name = args.next();
-	Some(Eval::bool(ctx.mods.iter().any(|m| m.namespace.as_deref() == name)))
+	Some(Eval::bool(ctx.is_module_enabled(args.next())))
 }
 
 pub(super) fn moduleassetlist(
-	ctx: &Context,
+	ctx: &mut dyn Context,
 	limit: usize,
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let name = args.next();
-	let Some(module) = ctx.mods.iter().find(|m| m.namespace.as_deref() == name) else {
+	if !ctx.is_module_enabled(name) {
 		return Some(Eval::borrowed(JsStr::from_str("")));
-	};
+	}
 	// no asset list: Risu throws
-	Some(make_array(limit, module.assets.as_ref()?, out))
+	let len = ctx.get_module_asset_len(name)?;
+	let Some(mut items) = ItemsWriter::new(out, limit) else {
+		return Some(Eval::Over);
+	};
+	for at in 0..len {
+		if items.push_str(ctx.get_module_asset(name, at)?).is_none() {
+			return Some(Eval::Over);
+		}
+	}
+	Some(if items.finish().is_some() { Eval::Scratch } else { Eval::Over })
 }
 
 pub(super) fn lorebook(
-	ctx: &Context,
+	ctx: &mut dyn Context,
 	limit: usize,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	// group chat has no character lore
-	let of_char = ctx.char.lorebooks.iter().filter(|_| !ctx.char.is_group);
-	let of_mods = ctx.mods.iter().flat_map(|m| &m.lorebooks);
-	Some(make_array(limit, of_char.chain(&ctx.chat.lorebooks).chain(of_mods), out))
+	let lists = [
+		ListContext::CharLorebooks,
+		ListContext::ChatLorebooks,
+		ListContext::ModuleLorebooks,
+	];
+	make_array(ctx, limit, &lists, out)
 }
 
-fn make_array<'a>(
+fn make_array(
+	ctx: &mut dyn Context,
 	limit: usize,
-	texts: impl IntoIterator<Item = &'a JsString>,
+	lists: &[ListContext],
 	out: &mut JsString,
-) -> Eval<'static> {
-	let items: Vec<Item> = texts.into_iter().map(|text| Item::from(&**text)).collect();
-	match json::push_items(out, &items, limit) {
-		Some(()) => Eval::Scratch,
-		None => Eval::Over,
+) -> Option<Eval<'static>> {
+	let Some(mut items) = ItemsWriter::new(out, limit) else {
+		return Some(Eval::Over);
+	};
+	for &list in lists {
+		for at in 0..ctx.get_list_len(list)? {
+			if items.push_str(ctx.get_list_item(list, at)?).is_none() {
+				return Some(Eval::Over);
+			}
+		}
 	}
+	Some(if items.finish().is_some() { Eval::Scratch } else { Eval::Over })
 }

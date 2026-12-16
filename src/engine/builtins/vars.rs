@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use super::{Args, Eval};
-use crate::input::{Context, Options};
+use crate::input::{Context, Options, TextContext};
 use crate::jsimpl::json::{self, Prop};
 use crate::jsimpl::{self, JsStr, JsString};
 
@@ -10,17 +10,14 @@ pub(in crate::engine) type Vars = FxHashMap<JsString, JsString>;
 const RETURN: &JsStr = JsStr::from_str("__return__");
 const FORCE_RETURN: &JsStr = JsStr::from_str("__force_return__");
 
-pub(super) fn user(ctx: &Context) -> Option<Eval<'_>> {
-	Some(Eval::borrowed(&ctx.user.name))
+pub(super) fn user(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// no value: Risu throws
+	Some(Eval::borrowed(ctx.get_text(TextContext::UserName)?))
 }
 
-pub(super) fn char(ctx: &Context) -> Option<Eval<'_>> {
-	let char = &ctx.char;
-	Some(Eval::borrowed(if char.nickname.is_empty() {
-		&char.name
-	} else {
-		&char.nickname
-	}))
+pub(super) fn char(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// no value: Risu throws
+	Some(Eval::borrowed(ctx.get_text(TextContext::CharName)?))
 }
 
 pub(super) fn ret(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
@@ -30,15 +27,17 @@ pub(super) fn ret(mut args: Args, out: &mut JsString) -> Option<Eval<'static>> {
 
 pub(super) fn getglobalvar<'a>(
 	opt: &Options,
-	ctx: &'a Context,
+	ctx: &'a mut dyn Context,
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'a>> {
 	let key = args.next_str();
+	if let Some(val) = ctx.get_global_var(key) {
+		return Some(Eval::borrowed(val));
+	}
 	let compat = opt.compat;
 	if compat.leak_proto
 		&& let Some(member) = json::inherited(key)
-		&& !ctx.vars.globals.contains_key(key)
 	{
 		// non-string result: original render throws
 		if compat.render_throw {
@@ -47,18 +46,18 @@ pub(super) fn getglobalvar<'a>(
 		push_member(&member, out);
 		return Some(Eval::Scratch);
 	}
-	Some(Eval::borrowed(ctx.vars.global(key)))
+	Some(Eval::borrowed(JsStr::from_str("null")))
 }
 
 pub(super) fn setdefaultvar(
 	opt: &Options,
-	ctx: &mut Context,
+	ctx: &mut dyn Context,
 	mut args: Args,
 ) -> Option<Eval<'static>> {
 	if runs_var(opt)? {
 		let key = args.next_str();
-		if matches!(ctx.vars.local(key).as_bytes(), b"" | b"null") {
-			ctx.vars.set_local(key, args.next());
+		if ctx.get_chat_var(key).is_none_or(|v| matches!(v.as_bytes(), b"" | b"null")) {
+			ctx.set_chat_var(key, args.next());
 		}
 	}
 	Some(Eval::borrowed(JsStr::from_str("")))
@@ -119,33 +118,36 @@ pub(super) fn settempvar(
 	Some(Eval::borrowed(JsStr::from_str("")))
 }
 
-pub(super) fn getvar<'a>(ctx: &'a Context, mut args: Args) -> Option<Eval<'a>> {
-	Some(Eval::borrowed(ctx.vars.local(args.next_str())))
+pub(super) fn getvar<'a>(ctx: &'a mut dyn Context, mut args: Args) -> Option<Eval<'a>> {
+	Some(Eval::borrowed(
+		ctx.get_chat_var(args.next_str()).unwrap_or(JsStr::from_str("null")),
+	))
 }
 
 pub(super) fn setvar(
 	opt: &Options,
-	ctx: &mut Context,
+	ctx: &mut dyn Context,
 	mut args: Args,
 ) -> Option<Eval<'static>> {
 	if runs_var(opt)? {
 		let key = args.next_str();
-		ctx.vars.set_local(key, args.next());
+		ctx.set_chat_var(key, args.next());
 	}
 	Some(Eval::borrowed(JsStr::from_str("")))
 }
 
 pub(super) fn addvar(
 	opt: &Options,
-	ctx: &mut Context,
+	ctx: &mut dyn Context,
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	if runs_var(opt)? {
 		let key = args.next_str();
-		let old = jsimpl::to_number(ctx.vars.local(key));
+		let old =
+			jsimpl::to_number(ctx.get_chat_var(key).unwrap_or(JsStr::from_str("null")));
 		jsimpl::push_number(out, old + args.next_num());
-		ctx.vars.set_local(key, Some(&*out));
+		ctx.set_chat_var(key, Some(&*out));
 	}
 	Some(Eval::borrowed(JsStr::from_str("")))
 }

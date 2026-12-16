@@ -1,29 +1,31 @@
 use std::borrow::Cow;
 
 use super::{Args, Eval, array};
-use crate::input::Context;
+use crate::input::{Context, ListContext, TextContext};
 use crate::jsimpl::json::Item;
 use crate::jsimpl::{self, JsStr, JsString};
 
 pub(super) fn random(
-	ctx: &mut Context,
+	ctx: &mut dyn Context,
 	args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	Some(choose(math_random(ctx), args, out))
+	Some(choose(ctx.random(), args, out))
 }
 
 pub(super) fn pick(
-	ctx: &Context,
+	ctx: &mut dyn Context,
 	args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	let rand = HashRand::new(ctx).nth(ctx.chat.msgs.len() as u64);
+	// no chat: Risu throws
+	let len = ctx.get_list_len(ListContext::MessageTexts)?;
+	let rand = HashRand::new(ctx)?.nth(len as u64);
 	Some(choose(rand, args, out))
 }
 
 pub(super) fn roll(
-	ctx: &mut Context,
+	ctx: &mut dyn Context,
 	left: &mut usize,
 	mut args: Args,
 ) -> Option<Eval<'static>> {
@@ -38,13 +40,13 @@ pub(super) fn roll(
 	}
 	let mut total = 0.0;
 	for _ in 0..count as u64 {
-		total += (math_random(ctx) * sides).floor() + 1.0;
+		total += (ctx.random() * sides).floor() + 1.0;
 	}
 	Some(Eval::num(total))
 }
 
 pub(super) fn rollp(
-	ctx: &Context,
+	ctx: &mut dyn Context,
 	left: &mut usize,
 	mut args: Args,
 ) -> Option<Eval<'static>> {
@@ -57,9 +59,10 @@ pub(super) fn rollp(
 	if !charge(left, count) {
 		return Some(Eval::Over);
 	}
-	let mut rng = HashRand::new(ctx);
+	// no chat: Risu throws
+	let len = ctx.get_list_len(ListContext::MessageTexts)? as u64;
+	let mut rng = HashRand::new(ctx)?;
 	let table: Vec<f64> = (0..1000).map(|_| rng.next()).collect();
-	let len = ctx.chat.msgs.len() as u64;
 	let mut total = 0.0;
 	for i in 0..count as u64 {
 		let rand = table[((len + i * 15) % 1000) as usize];
@@ -68,17 +71,17 @@ pub(super) fn rollp(
 	Some(Eval::num(total))
 }
 
-pub(super) fn randint(ctx: &mut Context, mut args: Args) -> Option<Eval<'static>> {
+pub(super) fn randint(ctx: &mut dyn Context, mut args: Args) -> Option<Eval<'static>> {
 	let min = args.next_num();
 	let max = args.next_num();
 	if min.is_nan() || max.is_nan() {
 		return Some(Eval::num(f64::NAN));
 	}
-	Some(Eval::num((math_random(ctx) * (max - min + 1.0)).floor() + min))
+	Some(Eval::num((ctx.random() * (max - min + 1.0)).floor() + min))
 }
 
 pub(super) fn dice(
-	ctx: &mut Context,
+	ctx: &mut dyn Context,
 	left: &mut usize,
 	mut args: Args,
 ) -> Option<Eval<'static>> {
@@ -95,12 +98,11 @@ pub(super) fn dice(
 	}
 	let mut total = 0.0;
 	for _ in 0..count as u64 {
-		total += (math_random(ctx) * sides).floor() + 1.0;
+		total += (ctx.random() * sides).floor() + 1.0;
 	}
 	Some(Eval::num(total))
 }
 
-// one unit per roll; false: over budget
 fn charge(left: &mut usize, rolls: f64) -> bool {
 	let ok = rolls <= *left as f64;
 	if ok {
@@ -158,28 +160,23 @@ fn roll_notation(arg: &JsStr) -> Option<(f64, f64)> {
 	(!bad).then_some((count.ceil(), sides))
 }
 
-fn math_random(ctx: &mut Context) -> f64 {
-	ctx.rng_seed = ctx.rng_seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-	let mut z = ctx.rng_seed;
-	z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-	z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-	z ^= z >> 31;
-	(z >> 11) as f64 / (1u64 << 53) as f64
-}
-
 struct HashRand([u32; 4]);
 
 impl HashRand {
-	fn new(ctx: &Context) -> Self {
+	fn new(ctx: &mut dyn Context) -> Option<Self> {
+		let mut id = JsString::new();
+		// no character: Risu throws
+		id.push_str(ctx.get_text(TextContext::CharId)?);
+		id.push_str(ctx.get_text(TextContext::ChatId).unwrap_or(JsStr::from_str("")));
 		let mut hash = 5515.0;
 		let mut seeds = [0; 4];
 		for seed in &mut seeds {
-			for unit in ctx.char.id.code_units().chain(ctx.chat.id.code_units()) {
+			for unit in id.code_units() {
 				hash = f64::from(jsimpl::to_int32(hash) << 5) + hash + f64::from(unit);
 			}
 			*seed = jsimpl::to_int32(hash) as u32;
 		}
-		Self(seeds)
+		Some(Self(seeds))
 	}
 
 	fn next(&mut self) -> f64 {

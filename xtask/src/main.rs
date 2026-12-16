@@ -5,8 +5,8 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
-use rcbs::{CompatFlags, Context, JsStr, Options};
-use xtask::{Mode, Worker, context};
+use rcbs::{CompatFlags, JsStr, Options};
+use xtask::{Host, Mode, Worker, context};
 
 type Result<T = ()> = std::result::Result<T, String>;
 
@@ -161,7 +161,7 @@ fn ci() -> Result {
 fn run(path: String) -> Result {
 	let source = fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
 	let js_source = JsStr::from_str(&source);
-	let output = rcbs::render(js_source, &Options::default(), &mut Context::default())
+	let output = rcbs::render(js_source, &Options::default(), &mut Host::default())
 		.map_err(|e| format!("render {path}: {e}"))?;
 	println!("{}", output.to_string_lossy());
 	Ok(())

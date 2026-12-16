@@ -6,7 +6,6 @@ mod jsimpl;
 pub use engine::render;
 pub use error::{Error, Result};
 pub use input::{
-	Budget, CharContext, ChatContext, CompatFlags, Context, HostContext, LLMsContext,
-	Message, Module, Options, UserContext, Variables,
+	BoolContext, Budget, CompatFlags, Context, ListContext, Options, TextContext,
 };
 pub use jsimpl::{CodePoint, CodePoints, CodeUnits, JsSplit, JsStr, JsString};

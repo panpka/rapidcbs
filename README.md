@@ -12,23 +12,33 @@ Add the crate to your `Cargo.toml`:
 cargo add pka-rapidcbs
 ```
 
-Render a template with `rcbs::render`:
+Implement `rcbs::Context` for your host and render a template with `rcbs::render`:
 
 ```rust
-use rcbs::{CharContext, Context, JsStr, Options, UserContext, render};
+use rcbs::{Context, JsStr, Options, TextContext, render};
+
+struct MyHost;
+
+impl Context for MyHost {
+	fn get_text(&mut self, key: TextContext) -> Option<&JsStr> {
+		match key {
+			TextContext::UserName => Some(JsStr::from_str("Alice")),
+			TextContext::CharName => Some(JsStr::from_str("Bob")),
+			_ => None,
+		}
+	}
+	// ... implement remaining `Context` methods
+}
 
 fn main() -> rcbs::Result<()> {
-	let mut ctx = Context {
-		user: UserContext { name: "Alice".into(), ..Default::default() },
-		char: CharContext { name: "Bob".into(), ..Default::default() },
-		..Default::default()
-	};
-	let src = JsStr::from_utf8("Hello {{user}}, I'm {{char}}!");
-	let out = render(&src, &Options::default(), &mut ctx)?;
+	let src = JsStr::from_str("Hello {{user}}, I'm {{char}}!");
+	let out = render(src, &Options::default(), &mut MyHost)?;
 	assert_eq!(out.to_string_lossy(), "Hello Alice, I'm Bob!");
 	Ok(())
 }
 ```
+
+`Context` methods are called on every tag that needs a host value, so keep lookups cheap. For example, switching the benchmark host from `FxHashMap` to the standard SipHash `HashMap` slowed `plain95` from 1.51 ms to 1.91 ms.
 
 ## Features
 
@@ -38,16 +48,16 @@ fn main() -> rcbs::Result<()> {
 
 ## Benchmarks
 
-Measured with `cargo xtask bench` against the original `risuChatParser` (Node.js v26.14.0) using `CompatFlags::COMPAT` on an AMD Ryzen 5 9600X (Linux x86_64, `rustc 1.100.0`, `--release`). Each corpus in `xtask/corpus/` is scaled to ~2M tokens; values are the median of 10 batched samples after warm-up:
+Measured with `cargo xtask bench` against the original `risuChatParser` (Node.js v26.15.0) using `CompatFlags::COMPAT` on an AMD Ryzen 5 9600X (Linux x86_64, `rustc 1.100.0`, `--release`) with the `performance` power profile (`powerprofilesctl set performance`). The host is the in-memory `Context` in `xtask/src/host.rs`. Each corpus in `xtask/corpus/` is scaled to ~2M tokens; each run takes the median of 10 batched samples after warm-up, and the values are the median of 5 runs:
 
 | Template    |    `rcbs` | `risuChatParser` |  Speedup |
 | ----------- | --------: | ---------------: | -------: |
-| `json`      |  13.49 ms |        305.47 ms |   22.64x |
-| `plain95`   |   1.72 ms |        348.42 ms |  202.55x |
-| `plain99`   | 534.03 µs |        307.22 ms |  575.29x |
-| `plain999`  | 286.32 µs |        307.67 ms | 1074.58x |
-| `plainonly` |  83.05 µs |        322.92 ms | 3888.06x |
-| `when`      |   2.58 ms |        114.16 ms |   44.25x |
+| `json`      |  10.01 ms |        235.06 ms |   23.48x |
+| `plain95`   |   1.51 ms |        239.17 ms |  158.39x |
+| `plain99`   | 445.97 µs |        240.72 ms |  539.77x |
+| `plain999`  | 219.99 µs |        229.96 ms | 1045.32x |
+| `plainonly` |  60.84 µs |        235.34 ms | 3868.18x |
+| `when`      |   2.11 ms |         85.36 ms |   40.45x |
 
 ## Compatibility Flags
 
@@ -83,7 +93,7 @@ Caps `#func` and nested prompt call depth at 20 (`ERROR: Call stack limit reache
 
 Caps open tag/block nesting at 511 scopes; deeper tags never close and unwind to `<`. When `false`, no artificial scope cap is enforced.
 
-With `user.name = "Alice"` and 510 unclosed `{{` before `{{user}}`:
+With `TextContext::UserName = "Alice"` and 510 unclosed `{{` before `{{user}}`:
 
 - `false`: ends with `"{{Alice"` (`{{user}}` closes and evaluates normally)
 - `true`: ends with `"{{<user}}"` (the 511th tag never closes and unwinds `{{` to `<`)
@@ -114,7 +124,7 @@ Expands `call::` even inside pure or skipped blocks (such as false `#if` or `#pu
 
 Keeps `#func` definitions declared inside a nested prompt render alive for subsequent nested prompt renders in the caller if any function was called. When `false`, discards nested definitions on return.
 
-With `user.persona = "{{#func f}}hi{{/func}}{{call::f}}"` and `char.description = "{{call::f}}"`:
+With `TextContext::Persona = "{{#func f}}hi{{/func}}{{call::f}}"` and `TextContext::Description = "{{call::f}}"`:
 
 ```
 {{persona}} / {{description}}
@@ -152,7 +162,7 @@ Throws (`Error::Throw`, restoring the outer tag in nested renders) when `element
 - `false`: `"1"`
 - `true`: `Err(Error::Throw)`
 
-In a nested render with `user.persona = "{{element::[1, 2]::0}}"`:
+In a nested render with `TextContext::Persona = "{{element::[1, 2]::0}}"`:
 
 ```
 {{persona}}
@@ -165,7 +175,7 @@ In a nested render with `user.persona = "{{element::[1, 2]::0}}"`:
 
 Disables `Options::visualize` inside nested prompt renders. When `false`, propagates `Options::visualize` to nested renders.
 
-With `Options { visualize: true, .. }` and `user.persona = "{{comment::hi}}"`:
+With `Options { visualize: true, .. }` and `TextContext::Persona = "{{comment::hi}}"`:
 
 ```
 {{persona}}
@@ -178,7 +188,7 @@ With `Options { visualize: true, .. }` and `user.persona = "{{comment::hi}}"`:
 
 Divides the custom timestamp argument in `{{time::...}}` and `{{date::...}}` by `1000`. When `false`, uses the timestamp in milliseconds as given.
 
-With `timezone = "UTC"`:
+With `utc_offset = 0.0` (UTC):
 
 ```
 {{date::YYYY-MM-DD::1700000000000}}

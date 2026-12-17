@@ -12,23 +12,33 @@ Rust로 작성된 초고속 RisuAI CBS(Curly Braced Syntax) 템플릿 엔진입�
 cargo add pka-rapidcbs
 ```
 
-`rcbs::render`로 템플릿을 렌더링합니다.
+호스트에 `rcbs::Context`를 구현하고 `rcbs::render`로 템플릿을 렌더링합니다.
 
 ```rust
-use rcbs::{CharContext, Context, JsStr, Options, UserContext, render};
+use rcbs::{Context, JsStr, Options, TextContext, render};
+
+struct MyHost;
+
+impl Context for MyHost {
+	fn get_text(&mut self, key: TextContext) -> Option<&JsStr> {
+		match key {
+			TextContext::UserName => Some(JsStr::from_str("Alice")),
+			TextContext::CharName => Some(JsStr::from_str("Bob")),
+			_ => None,
+		}
+	}
+	// ... 나머지 `Context` 메서드 구현
+}
 
 fn main() -> rcbs::Result<()> {
-	let mut ctx = Context {
-		user: UserContext { name: "Alice".into(), ..Default::default() },
-		char: CharContext { name: "Bob".into(), ..Default::default() },
-		..Default::default()
-	};
-	let src = JsStr::from_utf8("Hello {{user}}, I'm {{char}}!");
-	let out = render(&src, &Options::default(), &mut ctx)?;
+	let src = JsStr::from_str("Hello {{user}}, I'm {{char}}!");
+	let out = render(src, &Options::default(), &mut MyHost)?;
 	assert_eq!(out.to_string_lossy(), "Hello Alice, I'm Bob!");
 	Ok(())
 }
 ```
+
+호스트 값이 필요한 태그마다 `Context` 메서드가 호출되므로 조회 비용을 낮게 유지하는 것이 중요합니다. 예시로 벤치마크 호스트에서 `FxHashMap` 대신 표준 SipHash `HashMap`을 사용했을 때 `plain95`가 1.51 ms에서 1.91 ms로 느려졌습니다.
 
 ## 주요 기능
 
@@ -38,16 +48,16 @@ fn main() -> rcbs::Result<()> {
 
 ## 벤치마크
 
-AMD Ryzen 5 9600X(Linux x86_64, `rustc 1.100.0`, `--release`) 환경에서 `CompatFlags::COMPAT` 모드로 `cargo xtask bench`를 실행해 원본 `risuChatParser`(Node.js v26.14.0)와 비교 측정한 결과입니다. `xtask/corpus/`의 각 코퍼스는 약 2M 토큰 규모로 확장했으며, 워밍업 후 배치 샘플 10회의 중앙값을 기록한 값입니다.
+AMD Ryzen 5 9600X(Linux x86_64, `rustc 1.100.0`, `--release`) 환경에서 전원 프로필을 `performance`로 두고(`powerprofilesctl set performance`) `CompatFlags::COMPAT` 모드로 `cargo xtask bench`를 실행해 원본 `risuChatParser`(Node.js v26.15.0)와 비교 측정한 결과입니다. 호스트는 `xtask/src/host.rs`의 인메모리 `Context`입니다. `xtask/corpus/`의 각 코퍼스는 약 2M 토큰 규모로 확장했으며, 각 실행은 워밍업 후 배치 샘플 10회의 중앙값을 취하고 표의 값은 5회 실행의 중앙값입니다.
 
-| 템플릿      | `rcbs`    | `risuChatParser` | 속도 향상 |
+| 템플릿      |    `rcbs` | `risuChatParser` | 속도 향상 |
 | ----------- | --------: | ---------------: | --------: |
-| `json`      | 13.49 ms  | 305.47 ms        | 22.64x    |
-| `plain95`   | 1.72 ms   | 348.42 ms        | 202.55x   |
-| `plain99`   | 534.03 µs | 307.22 ms        | 575.29x   |
-| `plain999`  | 286.32 µs | 307.67 ms        | 1074.58x  |
-| `plainonly` | 83.05 µs  | 322.92 ms        | 3888.06x  |
-| `when`      | 2.58 ms   | 114.16 ms        | 44.25x    |
+| `json`      |  10.01 ms |        235.06 ms |    23.48x |
+| `plain95`   |   1.51 ms |        239.17 ms |   158.39x |
+| `plain99`   | 445.97 µs |        240.72 ms |   539.77x |
+| `plain999`  | 219.99 µs |        229.96 ms |  1045.32x |
+| `plainonly` |  60.84 µs |        235.34 ms |  3868.18x |
+| `when`      |   2.11 ms |         85.36 ms |    40.45x |
 
 ## 호환성 플래그
 
@@ -83,7 +93,7 @@ let opt = Options { compat, ..Default::default() };
 
 열린 태그/블록의 중첩을 511 스코프로 제한하며, 그보다 깊은 태그는 닫히지 않고 `<`로 풀립니다. `false`면 별도의 스코프 제한을 두지 않습니다.
 
-`user.name = "Alice"`이고 `{{user}}` 앞에 닫히지 않은 `{{`가 510개 있을 때:
+`TextContext::UserName = "Alice"`이고 `{{user}}` 앞에 닫히지 않은 `{{`가 510개 있을 때:
 
 - `false`: `"{{Alice"`로 끝남 (`{{user}}`가 정상적으로 닫혀 평가됨)
 - `true`: `"{{<user}}"`로 끝남 (511번째 태그가 닫히지 않고 `{{`가 `<`로 풀림)
@@ -114,7 +124,7 @@ pure 블록이나 건너뛴 블록(거짓 `#if`, `#pure` 등) 안에서도 `call
 
 중첩 프롬프트 렌더링 도중 함수를 호출한 경우 내부 `#func` 정의가 호출자의 이후 중첩 프롬프트 렌더링으로 누출됩니다. `false`면 렌더링이 끝날 때 내부 정의를 버립니다.
 
-`user.persona = "{{#func f}}hi{{/func}}{{call::f}}"`, `char.description = "{{call::f}}"`일 때:
+`TextContext::Persona = "{{#func f}}hi{{/func}}{{call::f}}"`, `TextContext::Description = "{{call::f}}"`일 때:
 
 ```
 {{persona}} / {{description}}
@@ -152,7 +162,7 @@ pure 블록이나 건너뛴 블록(거짓 `#if`, `#pure` 등) 안에서도 `call
 - `false`: `"1"`
 - `true`: `Err(Error::Throw)`
 
-`user.persona = "{{element::[1, 2]::0}}"`인 중첩 렌더링에서:
+`TextContext::Persona = "{{element::[1, 2]::0}}"`인 중첩 렌더링에서:
 
 ```
 {{persona}}
@@ -165,7 +175,7 @@ pure 블록이나 건너뛴 블록(거짓 `#if`, `#pure` 등) 안에서도 `call
 
 중첩 프롬프트 렌더링에서 `Options::visualize`를 비활성화합니다. `false`면 중첩 렌더링에도 `Options::visualize`를 그대로 전달합니다.
 
-`Options { visualize: true, .. }`, `user.persona = "{{comment::hi}}"`일 때:
+`Options { visualize: true, .. }`, `TextContext::Persona = "{{comment::hi}}"`일 때:
 
 ```
 {{persona}}
@@ -178,7 +188,7 @@ pure 블록이나 건너뛴 블록(거짓 `#if`, `#pure` 등) 안에서도 `call
 
 `{{time::...}}` 및 `{{date::...}}`의 타임스탬프 인자를 `1000`으로 나눕니다. `false`면 타임스탬프를 밀리초 값 그대로 사용합니다.
 
-`timezone = "UTC"`일 때:
+`utc_offset = 0.0` (UTC)일 때:
 
 ```
 {{date::YYYY-MM-DD::1700000000000}}

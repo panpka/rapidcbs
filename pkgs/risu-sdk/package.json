@@ -1,0 +1,32 @@
+{
+	"name": "@panpka/rapidcbs",
+	"description": "Extremely fast RisuAI CBS (Curly Braced Syntax) template engine",
+	"files": [
+		"dist"
+	],
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./rcbs.wasm": "./dist/rcbs.wasm"
+	},
+	"version": "0.2.1",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/panpka/rapidcbs.git",
+		"directory": "pkgs/risu-sdk"
+	},
+	"license": "GPL-3.0-or-later",
+	"type": "module",
+	"devDependencies": {
+		"typescript": "7.1.2"
+	},
+	"sideEffects": false,
+	"scripts": {
+		"build": "node scripts/build.mjs",
+		"check": "tsc --noEmit && biome check",
+		"fmt": "biome check --write",
+		"prepack": "npm run build"
+	}
+}

@@ -1,0 +1,18 @@
+[package]
+name = "risu-sdk"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "rcbs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+rcbs = { package = "pka-rapidcbs", path = "../.." }
+rustc-hash.workspace = true

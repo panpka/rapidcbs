@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-use rcbs::{ListContext, TextContext};
+use rcbs::{ListContext, TextContext, VarWrites};
 use serde_json::json;
 
 mod host;
@@ -97,8 +97,8 @@ pub fn context() -> Host {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Mode {
-	pub run_var: bool,
-	pub rm_var: bool,
+	pub var_writes: VarWrites,
+	pub deterministic: bool,
 	pub visualize: bool,
 }
 
@@ -278,7 +278,12 @@ impl Worker {
 	}
 
 	pub fn render(&mut self, source: &str, mode: Mode) -> io::Result<Utf16> {
-		let arg = json!({ "runVar": mode.run_var, "rmVar": mode.rm_var, "visualize": mode.visualize });
+		let arg = json!({
+			"runVar": mode.var_writes == VarWrites::Apply,
+			"rmVar": mode.var_writes == VarWrites::Strip,
+			"tokenizeAccurate": mode.deterministic,
+			"visualize": mode.visualize,
+		});
 		self.send(&json!(["render", source, arg]))?;
 		let reply = self.reply()?;
 		Utf16::from_json(&reply)

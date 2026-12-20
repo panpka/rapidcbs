@@ -20,6 +20,7 @@ const MONTHS: [&str; 12] = [
 	"November",
 	"December",
 ];
+const ZERO_TIME: &str = "00:00:00";
 const WEEKDAYS: [&str; 7] =
 	["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const OLD_MSG: &str = "[Cannot get time, message was sent in older version]";
@@ -79,13 +80,17 @@ pub(super) fn isodate(
 }
 
 pub(super) fn idleduration(
+	opt: &Options,
 	ctx: &mut dyn Context,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
+	if opt.deterministic {
+		return Some(Eval::borrowed(JsStr::from_str(ZERO_TIME)));
+	}
 	// no chat: Risu throws
 	let len = ctx.get_list_len(ListContext::MessageTexts)?;
 	let Some(last) = len.checked_sub(1) else {
-		return Some(Eval::borrowed(JsStr::from_str("00:00:00")));
+		return Some(Eval::borrowed(JsStr::from_str(ZERO_TIME)));
 	};
 	let Some(time) = sent_at(ctx.get_msg_time(last)?) else {
 		return Some(Eval::borrowed(JsStr::from_str(OLD_MSG)));
@@ -94,14 +99,26 @@ pub(super) fn idleduration(
 	Some(Eval::Scratch)
 }
 
-pub(super) fn messagetime(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+pub(super) fn messagetime<'a>(
+	opt: &Options,
+	ctx: &'a mut dyn Context,
+) -> Option<Eval<'a>> {
+	if opt.deterministic {
+		return Some(Eval::borrowed(JsStr::from_str(ZERO_TIME)));
+	}
 	Some(Eval::borrowed(match sent_time(ctx)? {
 		Ok(time) => ctx.to_locale_time(time),
 		Err(text) => JsStr::from_str(text),
 	}))
 }
 
-pub(super) fn messagedate(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+pub(super) fn messagedate<'a>(
+	opt: &Options,
+	ctx: &'a mut dyn Context,
+) -> Option<Eval<'a>> {
+	if opt.deterministic {
+		return Some(Eval::borrowed(JsStr::from_str(ZERO_TIME)));
+	}
 	Some(Eval::borrowed(match sent_time(ctx)? {
 		Ok(time) => ctx.to_locale_date(time),
 		Err(text) => JsStr::from_str(text),
@@ -109,9 +126,13 @@ pub(super) fn messagedate(ctx: &mut dyn Context) -> Option<Eval<'_>> {
 }
 
 pub(super) fn messageidleduration(
+	opt: &Options,
 	ctx: &mut dyn Context,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
+	if opt.deterministic {
+		return Some(Eval::borrowed(JsStr::from_str(ZERO_TIME)));
+	}
 	let text = |s: &'static str| Some(Eval::borrowed(JsStr::from_str(s)));
 	let Some(at) = ctx.get_curr_index() else {
 		return text("[Cannot get time]");

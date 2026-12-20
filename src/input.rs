@@ -61,13 +61,21 @@ impl Default for CompatFlags {
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VarWrites {
+	#[default]
+	Keep, // leave the tag, no write
+	Strip, // drop the tag, no write
+	Apply, // drop the tag, write
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Options {
 	pub budget: Budget,
 	pub compat: CompatFlags,
+	pub var_writes: VarWrites,
+	pub deterministic: bool,
 	pub visualize: bool,
-	pub run_var: bool,
-	pub rm_var: bool,
 }
 
 pub trait Context {

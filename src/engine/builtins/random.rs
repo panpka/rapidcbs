@@ -1,19 +1,21 @@
 use std::borrow::Cow;
 
 use super::{Args, Eval, array};
-use crate::input::{Context, ListContext, TextContext};
+use crate::input::{Context, ListContext, Options, TextContext};
 use crate::jsimpl::json::Item;
 use crate::jsimpl::{self, JsStr, JsString};
 
 pub(super) fn random(
+	opt: &Options,
 	ctx: &mut dyn Context,
 	args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	Some(choose(ctx.random(), args, out))
+	Some(choose(opt, ctx.random(), args, out))
 }
 
 pub(super) fn pick(
+	opt: &Options,
 	ctx: &mut dyn Context,
 	args: Args,
 	out: &mut JsString,
@@ -21,7 +23,7 @@ pub(super) fn pick(
 	// no chat: Risu throws
 	let len = ctx.get_list_len(ListContext::MessageTexts)?;
 	let rand = HashRand::new(ctx)?.nth(len as u64);
-	Some(choose(rand, args, out))
+	Some(choose(opt, rand, args, out))
 }
 
 pub(super) fn roll(
@@ -111,9 +113,17 @@ fn charge(left: &mut usize, rolls: f64) -> bool {
 	ok
 }
 
-fn choose(rand: f64, mut args: Args, out: &mut JsString) -> Eval<'static> {
+fn choose(
+	opt: &Options,
+	rand: f64,
+	mut args: Args,
+	out: &mut JsString,
+) -> Eval<'static> {
 	let count = args.clone().count();
-	let index = |len: usize| (rand * len as f64).floor() as usize;
+	let index = |len: usize| match opt.deterministic {
+		true => 0,
+		false => (rand * len as f64).floor() as usize,
+	};
 	let Some(first) = args.next() else {
 		return Eval::num(rand);
 	};

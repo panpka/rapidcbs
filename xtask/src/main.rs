@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
-use rcbs::{CompatFlags, JsStr, Options};
+use rcbs::{CompatFlags, JsStr, Options, VarWrites};
 use xtask::{Host, Mode, Worker, context};
 
 type Result<T = ()> = std::result::Result<T, String>;
@@ -100,17 +100,21 @@ fn test() -> Result {
 	let mut worker = Worker::spawn().map_err(|e| format!("spawn worker: {e}"))?;
 	let modes = [
 		("", Mode::default()),
-		(" (runVar)", Mode { run_var: true, ..Mode::default() }),
-		(" (rmVar)", Mode { rm_var: true, ..Mode::default() }),
-		(" (visualize)", Mode { rm_var: true, visualize: true, ..Mode::default() }),
+		(" (runVar)", Mode { var_writes: VarWrites::Apply, ..Mode::default() }),
+		(" (rmVar)", Mode { var_writes: VarWrites::Strip, ..Mode::default() }),
+		(
+			" (visualize)",
+			Mode { var_writes: VarWrites::Strip, visualize: true, ..Mode::default() },
+		),
+		(" (deterministic)", Mode { deterministic: true, ..Mode::default() }),
 	];
 	let mut failures = Vec::new();
 	for (name, source) in &corpus {
 		for (label, mode) in modes {
 			let options = Options {
-				run_var: mode.run_var,
-				rm_var: mode.rm_var,
+				var_writes: mode.var_writes,
 				visualize: mode.visualize,
+				deterministic: mode.deterministic,
 				compat: CompatFlags::COMPAT,
 				..Default::default()
 			};

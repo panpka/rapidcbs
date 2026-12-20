@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use super::{Args, Eval};
-use crate::input::{Context, Options, TextContext};
+use crate::input::{Context, Options, TextContext, VarWrites};
 use crate::jsimpl::json::{self, Prop};
 use crate::jsimpl::{self, JsStr, JsString};
 
@@ -161,9 +161,9 @@ fn push_member(member: &Prop<'_>, out: &mut JsString) {
 }
 
 fn runs_var(opt: &Options) -> Option<bool> {
-	match (opt.rm_var, opt.run_var) {
-		(true, _) => Some(false),    // strip tag, skip write
-		(false, true) => Some(true), // strip tag, write
-		(false, false) => None,      // keep raw tag
+	match opt.var_writes {
+		VarWrites::Keep => None,
+		VarWrites::Strip => Some(false),
+		VarWrites::Apply => Some(true),
 	}
 }

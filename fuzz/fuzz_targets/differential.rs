@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use arbitrary::Arbitrary;
 use harness::{Mode, Worker, context};
 use libfuzzer_sys::fuzz_target;
-use rcbs::{Budget, CompatFlags, JsStr, Options, render};
+use rcbs::{Budget, CompatFlags, JsStr, Options, VarWrites, render};
 
 const MAX_SOURCE: usize = 64 << 10;
 
@@ -18,12 +18,12 @@ fuzz_target!(|input: Input| {
 		return;
 	}
 	let options = Options {
-		run_var: mode.run_var,
-		rm_var: mode.rm_var,
-		visualize: mode.visualize,
-		compat: CompatFlags::COMPAT,
 		// bounds the work the original would do too
 		budget: Budget { depth: 64, alloc: 64 << 10 },
+		compat: CompatFlags::COMPAT,
+		var_writes: mode.var_writes,
+		deterministic: mode.deterministic,
+		visualize: mode.visualize,
 	};
 	let js_source = JsStr::from_str(&source);
 	let Ok(actual) = render(js_source, &options, &mut context()) else {
@@ -64,9 +64,9 @@ impl Input {
 	fn mode(&self) -> Mode {
 		match self.mode % 4 {
 			0 => Mode::default(),
-			1 => Mode { run_var: true, ..Mode::default() },
-			2 => Mode { rm_var: true, ..Mode::default() },
-			_ => Mode { rm_var: true, visualize: true, ..Mode::default() },
+			1 => Mode { var_writes: VarWrites::Apply, ..Mode::default() },
+			2 => Mode { var_writes: VarWrites::Strip, ..Mode::default() },
+			_ => Mode { var_writes: VarWrites::Strip, visualize: true, ..Mode::default() },
 		}
 	}
 }

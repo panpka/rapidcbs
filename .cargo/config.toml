@@ -1,2 +1,6 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+risu-sdk = "build --package risu-sdk --release --target wasm32-unknown-unknown"
+
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

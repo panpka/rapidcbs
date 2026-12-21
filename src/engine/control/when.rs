@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::{Block, SkipMode, Stop};
-use crate::engine::stack::{Frame, Purity, State};
+use crate::engine::state::{Frame, Purity, State};
 use crate::input::Context;
 use crate::jsimpl::{self, JsStr, JsString};
 

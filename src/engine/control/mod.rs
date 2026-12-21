@@ -7,7 +7,7 @@ pub(super) use func::{Funcs, call};
 use std::ops::Range;
 
 use crate::engine::lexer::{self, Token};
-use crate::engine::stack::{Frame, Purity, State};
+use crate::engine::state::{Frame, Purity, State};
 use crate::error::{Error, Result};
 use crate::input::{CompatFlags, Context, ListContext, RISU_SCOPE_LIMIT};
 use crate::jsimpl::json::{Item, ItemsWriter};

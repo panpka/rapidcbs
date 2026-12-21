@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use super::trim_indent_into;
-use crate::engine::stack::{Frame, State};
+use crate::engine::state::{Frame, State};
 use crate::error::Result;
 use crate::jsimpl::json::{self, Item};
 use crate::jsimpl::{JsStr, JsString, Replacer};

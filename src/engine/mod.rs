@@ -1,14 +1,16 @@
-mod block;
-mod builtins;
+mod buffer;
+mod builtin;
+mod control;
 mod lexer;
-mod stack;
+mod state;
 
 use std::borrow::Cow;
 use std::ops::Range;
 
-use builtins::Eval;
+use buffer::Buffer;
+use builtin::Eval;
 use lexer::Token;
-use stack::{Buffer, Callee, Frame, Purity, State};
+use state::{Callee, Frame, Purity, State};
 
 use crate::error::{Error, Result};
 use crate::input::{Context, Options, RISU_SCOPE_LIMIT};
@@ -32,7 +34,7 @@ pub fn render<'src>(
 
 fn exec<'eng>(mut state: State<'eng>, mut frame: Frame<'eng>) -> Result<JsString> {
 	loop {
-		match run(&mut state, &mut frame) {
+		match resume(&mut state, &mut frame) {
 			Ok(()) => return Ok(state.buf.into_output()),
 			Err(Error::Throw) => frame = state.unwind(frame.scopes(), frame.base())?,
 			Err(error) => return Err(error),
@@ -40,7 +42,7 @@ fn exec<'eng>(mut state: State<'eng>, mut frame: Frame<'eng>) -> Result<JsString
 	}
 }
 
-fn run<'eng>(state: &mut State<'eng>, frame: &mut Frame<'eng>) -> Result<()> {
+fn resume<'eng>(state: &mut State<'eng>, frame: &mut Frame<'eng>) -> Result<()> {
 	loop {
 		let Some(token) = lexer::next(frame.source.as_bytes(), &mut frame.cursor) else {
 			state.buf.unwind_frame(frame.scopes(), state.opt.compat.scope_limit);
@@ -93,17 +95,17 @@ fn close<'eng>(state: &mut State<'eng>, frame: &mut Frame<'eng>) -> Result<()> {
 	};
 	match state.buf.tag_body(start).as_bytes() {
 		[b'#' | b':', ..] => {
-			block::open(state, frame, start);
+			control::open(state, frame, start);
 			return Ok(());
 		}
 		// `/...` closes blocks; `//...` is comment
 		[b'/', rest @ ..] if !rest.starts_with(b"/") => {
 			if let Some((block, open, body)) = state.buf.close_block(frame.scopes()) {
-				return block::close(state, frame, block, open, body, start);
+				return control::close(state, frame, block, open, body, start);
 			}
 		}
 		[b'c', b'a', b'l', b'l', b':', b':', ..] if frame.purity != Purity::Opaque => {
-			return block::call(state, frame, start);
+			return control::call(state, frame, start);
 		}
 		_ => {}
 	}
@@ -144,27 +146,27 @@ fn eval<'eng>(
 	leaf: Option<Range<u32>>,
 ) -> Result<()> {
 	state.tmp.clear();
-	let tag = match &leaf {
+	let body = match &leaf {
 		Some(body) => &frame.source[body.start as usize..body.end as usize],
 		None => state.buf.tag_body(start),
 	};
 	if state.in_history()
-		&& let Some(at) = tag.strip_prefix("msg::")
+		&& let Some(at) = body.strip_prefix("msg::")
 		&& let Ok(at) = at.to_string_lossy().parse()
 	{
-		let source = builtins::history_item(state.ctx, at).map(JsStr::to_owned);
+		let source = builtin::history_item(state.ctx, at).map(JsStr::to_owned);
 		return state.enter(frame, start, Callee::HistoryItem, source);
 	}
 	let visualize = state.visualize();
 	let before = state.alloc_left();
 	let mut left = before;
-	let result = builtins::eval(
+	let result = builtin::eval(
 		state.opt,
 		visualize,
 		state.ctx,
 		&mut left,
 		&mut frame.vars,
-		tag,
+		body,
 		&mut state.tmp,
 	);
 	let keep = match &result {
@@ -172,9 +174,9 @@ fn eval<'eng>(
 		Some(Eval::Render(Some(_))) => state.opt.compat.render_throw,
 		_ => false,
 	};
-	if keep && let Some(body) = leaf {
+	if keep && let Some(range) = leaf {
 		state.buf.push("{{");
-		state.buf.push(&frame.source[body.start as usize..body.end as usize]);
+		state.buf.push(&frame.source[range.start as usize..range.end as usize]);
 	}
 	let len = match result {
 		Some(Eval::Borrowed(text)) => {

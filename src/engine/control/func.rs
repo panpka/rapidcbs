@@ -2,7 +2,7 @@ use std::mem;
 
 use rustc_hash::FxHashMap;
 
-use crate::engine::stack::{Callee, Frame, State};
+use crate::engine::state::{Callee, Frame, State};
 use crate::error::Result;
 use crate::input::{RISU_STACK_LIMIT, STACK_LIMIT_TEXT};
 use crate::jsimpl::{self, JsStr, JsString, Replacer};

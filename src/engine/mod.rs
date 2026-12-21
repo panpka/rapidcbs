@@ -148,6 +148,13 @@ fn eval<'eng>(
 		Some(body) => &frame.source[body.start as usize..body.end as usize],
 		None => state.buf.tag_body(start),
 	};
+	if state.in_history()
+		&& let Some(at) = tag.strip_prefix("msg::")
+		&& let Ok(at) = at.to_string_lossy().parse()
+	{
+		let source = builtins::history_item(state.ctx, at).map(JsStr::to_owned);
+		return state.enter(frame, start, Callee::HistoryItem, source);
+	}
 	let visualize = state.visualize();
 	let before = state.alloc_left();
 	let mut left = before;
@@ -161,7 +168,7 @@ fn eval<'eng>(
 		&mut state.tmp,
 	);
 	let keep = match &result {
-		None | Some(Eval::Render(None)) => true,
+		None | Some(Eval::History | Eval::Render(None)) => true,
 		Some(Eval::Render(Some(_))) => state.opt.compat.render_throw,
 		_ => false,
 	};
@@ -182,6 +189,10 @@ fn eval<'eng>(
 		Some(Eval::Render(text)) => {
 			let source = text.map(JsStr::to_owned);
 			return state.enter(frame, start, Callee::Prompt, source);
+		}
+		Some(Eval::History) => {
+			let source = Some(state.tmp.clone());
+			return state.enter(frame, start, Callee::History, source);
 		}
 		Some(Eval::Return) => {
 			state.exit(frame);

@@ -109,6 +109,8 @@ impl<'src> Frame<'src> {
 pub(super) enum Callee {
 	Func,
 	Prompt,
+	History,
+	HistoryItem,
 }
 
 struct Caller<'eng> {
@@ -150,6 +152,10 @@ impl<'eng> State<'eng> {
 				&& self.callers.iter().any(|c| !matches!(c.callee, Callee::Func)))
 	}
 
+	pub(super) fn in_history(&self) -> bool {
+		matches!(self.callers.last(), Some(Caller { callee: Callee::History, .. }))
+	}
+
 	pub(super) fn alloc_left(&self) -> usize {
 		self.left as usize
 	}
@@ -174,13 +180,14 @@ impl<'eng> State<'eng> {
 		let limit = self.opt.compat.stack_limit;
 		let limited = match callee {
 			Callee::Prompt => !frame.funcs.enter(limit),
-			Callee::Func => false,
+			Callee::HistoryItem => !self.funcs.enter(limit),
+			Callee::Func | Callee::History => false,
 		};
 		if limited {
 			self.buf.replace_tag(start, STACK_LIMIT_TEXT.as_ref());
 			return self.spend(STACK_LIMIT_TEXT.len());
 		}
-		if matches!(callee, Callee::Prompt) {
+		if matches!(callee, Callee::Prompt | Callee::History) {
 			mem::swap(&mut self.funcs, &mut frame.funcs);
 		}
 		let undefined = source.is_none();
@@ -212,7 +219,7 @@ impl<'eng> State<'eng> {
 		mut base: usize,
 	) -> Result<Frame<'eng>> {
 		while let Some(caller) = self.pop() {
-			if matches!(caller.callee, Callee::Prompt) {
+			if matches!(caller.callee, Callee::Prompt | Callee::History) {
 				// `{{tag}}` stays as text
 				self.buf.output.truncate(base);
 				self.buf.scopes.truncate(depth);
@@ -254,7 +261,8 @@ impl<'eng> State<'eng> {
 		let mut caller = self.callers.pop()?;
 		match caller.callee {
 			Callee::Func => {}
-			Callee::Prompt => {
+			Callee::HistoryItem => self.funcs.leave(self.opt.compat.leak_funcs),
+			Callee::Prompt | Callee::History => {
 				mem::swap(&mut self.funcs, &mut caller.frame.funcs);
 				caller.frame.funcs.leave(self.opt.compat.leak_funcs);
 			}

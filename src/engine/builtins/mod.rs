@@ -178,7 +178,7 @@ pub(super) enum Eval<'a> {
 	Borrowed(&'a JsStr),
 	Scratch,
 	Num(f64),
-	Render(&'a JsStr),
+	Render(Option<&'a JsStr>),
 	Return,
 	Bkspc,
 	Erase,

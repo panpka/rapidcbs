@@ -161,8 +161,8 @@ fn eval<'eng>(
 		&mut state.tmp,
 	);
 	let keep = match &result {
-		None => true,
-		Some(Eval::Render(_)) => state.opt.compat.render_throw,
+		None | Some(Eval::Render(None)) => true,
+		Some(Eval::Render(Some(_))) => state.opt.compat.render_throw,
 		_ => false,
 	};
 	if keep && let Some(body) = leaf {
@@ -180,7 +180,7 @@ fn eval<'eng>(
 		}
 		Some(Eval::Num(x)) => state.buf.replace_tag_num(start, x),
 		Some(Eval::Render(text)) => {
-			let source = text.to_owned();
+			let source = text.map(JsStr::to_owned);
 			return state.enter(frame, start, Callee::Prompt, source);
 		}
 		Some(Eval::Return) => {

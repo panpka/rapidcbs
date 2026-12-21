@@ -23,8 +23,13 @@ pub const SCENARIO: &str = "s::1";
 pub const EXAMPLE_MSG: &str = "e}}";
 pub const FIRST_MSG: &str = "hi {{user}}";
 pub const MAIN_PROMPT: &str = "m {{getvar::n}}";
-pub const JAILBREAK: &str = "j";
 pub const GLOBAL_NOTE: &str = "{{#if 1}}n{{/if}}";
+pub const AUTHOR_NOTE: &str = "a{{getglobalvar::toString}}b";
+pub const MESSAGES: &[(&str, &str)] = &[
+	("user", "hi {{char}}"),
+	("char", "{{#if 1}}ok{{/if}} {{jb}}"),
+	("user", "x::y {{lastmessageid}}"),
+];
 pub const MAIN_MODEL: &str = "";
 pub const AUX_MODEL: &str = "";
 pub const MAX_CONTEXT: u32 = 4000;
@@ -44,24 +49,23 @@ pub fn context() -> Host {
 		(TextContext::Scenario, SCENARIO),
 		(TextContext::ExampleMsg, EXAMPLE_MSG),
 		(TextContext::ChatId, ""),
-		(TextContext::AuthorNote, ""),
+		(TextContext::AuthorNote, AUTHOR_NOTE),
 		(TextContext::Greeting, FIRST_MSG),
 		(TextContext::GreetingIndex, "-1"),
 		(TextContext::MainPrompt, MAIN_PROMPT),
-		(TextContext::Jailbreak, JAILBREAK),
 		(TextContext::GlobalNote, GLOBAL_NOTE),
-		(TextContext::Version, ""),
-		(TextContext::Platform, ""),
-		(TextContext::HostLanguage, ""),
-		(TextContext::BrowserLanguage, ""),
-		(TextContext::ModelFullName, ""),
-		(TextContext::ModelShortName, ""),
+		// what the worker reports: mocked appVer, happy-dom, no model info
+		(TextContext::Version, "1234.5.67"),
+		(TextContext::Platform, "web"),
+		(TextContext::BrowserLanguage, "en-US"),
+		(TextContext::ModelFullName, "Unknown"),
+		(TextContext::ModelShortName, "Unknown"),
 		(TextContext::ModelInternalId, ""),
 		(TextContext::MainModel, MAIN_MODEL),
 		(TextContext::AuxModel, AUX_MODEL),
-		(TextContext::ModelFormat, ""),
-		(TextContext::ModelProvider, ""),
-		(TextContext::ModelTokenizer, ""),
+		(TextContext::ModelFormat, "0"),
+		(TextContext::ModelProvider, "4"),
+		(TextContext::ModelTokenizer, "0"),
 	];
 	for (key, value) in texts {
 		host.set_text(key, value);
@@ -70,10 +74,22 @@ pub fn context() -> Host {
 	host.set_text(TextContext::ScreenHeight, &SCREEN.1.to_string());
 	host.set_text(TextContext::MaxContext, &MAX_CONTEXT.to_string());
 	host.set_list(ListContext::Emotions, EMOTIONS);
-	let empty = [
+	let messages: Vec<String> =
+		MESSAGES.iter().map(|&(role, data)| message(role, data).to_string()).collect();
+	host.set_list(
 		ListContext::Messages,
+		&messages.iter().map(String::as_str).collect::<Vec<_>>(),
+	);
+	host.set_list(
 		ListContext::MessageTexts,
+		&MESSAGES.iter().map(|m| m.1).collect::<Vec<_>>(),
+	);
+	host.set_list(
 		ListContext::MessageRoles,
+		&MESSAGES.iter().map(|m| m.0).collect::<Vec<_>>(),
+	);
+	host.msg_times = vec![None; MESSAGES.len()];
+	let empty = [
 		ListContext::Displays,
 		ListContext::CharLorebooks,
 		ListContext::ChatLorebooks,
@@ -93,6 +109,10 @@ pub fn context() -> Host {
 	}
 	host.global_vars = GLOBAL_VARS.iter().map(|&(k, v)| (k.into(), v.into())).collect();
 	host
+}
+
+fn message(role: &str, data: &str) -> serde_json::Value {
+	json!({ "role": role, "data": data })
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -244,11 +264,16 @@ impl Worker {
 			"exampleMessage": EXAMPLE_MSG,
 			"firstMessage": FIRST_MSG,
 			"alternateGreetings": [],
+			"chats": [{
+				"message": MESSAGES.iter().map(|&(role, data)| message(role, data)).collect::<Vec<_>>(),
+				"scriptstate": {},
+				"fmIndex": -1,
+				"note": AUTHOR_NOTE,
+			}],
 			"emotionImages": EMOTIONS.iter().map(|e| [*e, ""]).collect::<Vec<_>>(),
 		});
 		let db = json!({
 			"mainPrompt": MAIN_PROMPT,
-			"jailbreak": JAILBREAK,
 			"globalNote": GLOBAL_NOTE,
 			"aiModel": MAIN_MODEL,
 			"subModel": AUX_MODEL,

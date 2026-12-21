@@ -169,7 +169,7 @@ impl<'eng> State<'eng> {
 		frame: &mut Frame<'eng>,
 		start: usize,
 		callee: Callee,
-		source: JsString,
+		source: Option<JsString>,
 	) -> Result<()> {
 		let limit = self.opt.compat.stack_limit;
 		let limited = match callee {
@@ -183,7 +183,13 @@ impl<'eng> State<'eng> {
 		if matches!(callee, Callee::Prompt) {
 			mem::swap(&mut self.funcs, &mut frame.funcs);
 		}
-		self.push(frame, start, source, callee)
+		let undefined = source.is_none();
+		self.push(frame, start, source.unwrap_or_default(), callee)?;
+		// undefined data: Risu throws inside the render
+		if undefined {
+			return Err(Error::Throw);
+		}
+		Ok(())
 	}
 
 	pub(super) fn exit(&mut self, frame: &mut Frame<'eng>) {

@@ -30,7 +30,7 @@ pub(crate) fn call<'eng>(
 			state.buf.replace_tag(start, STACK_LIMIT_TEXT.as_ref());
 			state.spend(STACK_LIMIT_TEXT.len())
 		}
-		Expand::Body(source) => state.enter(frame, start, Callee::Func, source),
+		Expand::Body(source) => state.enter(frame, start, Callee::Func, Some(source)),
 	}
 }
 

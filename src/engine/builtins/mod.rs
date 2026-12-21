@@ -1,5 +1,6 @@
 mod array;
 mod chat;
+mod history;
 mod host;
 mod ops;
 mod prompt;
@@ -8,6 +9,7 @@ mod text;
 mod time;
 mod vars;
 
+pub(super) use history::item as history_item;
 pub(super) use vars::Vars;
 
 use crate::input::{Context, Options};
@@ -48,6 +50,9 @@ pub(super) fn eval<'a>(
 		Builtin::Role => chat::role(ctx, out),
 		Builtin::IsFirstMsg => chat::isfirstmsg(ctx),
 		Builtin::MessageUnixTimeArray => chat::messageunixtimearray(ctx, limit, out),
+		Builtin::History => history::history(ctx, left, args, out),
+		Builtin::UserHistory => history::start(ctx, Some("user"), out),
+		Builtin::CharHistory => history::start(ctx, Some("char"), out),
 		Builtin::Personality => prompt::personality(ctx),
 		Builtin::Description => prompt::description(ctx),
 		Builtin::Scenario => prompt::scenario(ctx),
@@ -179,6 +184,7 @@ pub(super) enum Eval<'a> {
 	Scratch,
 	Num(f64),
 	Render(Option<&'a JsStr>),
+	History,
 	Return,
 	Bkspc,
 	Erase,
@@ -282,6 +288,9 @@ enum Builtin {
 	Role,
 	IsFirstMsg,
 	MessageUnixTimeArray,
+	History,
+	UserHistory,
+	CharHistory,
 	Personality,
 	Description,
 	Scenario,
@@ -447,6 +456,9 @@ impl Builtin {
 			b"role" => Self::Role,
 			b"isfirstmsg" | b"isfirstmessage" => Self::IsFirstMsg,
 			b"messageunixtimearray" => Self::MessageUnixTimeArray,
+			b"history" | b"messages" => Self::History,
+			b"userhistory" | b"usermessages" => Self::UserHistory,
+			b"charhistory" | b"charmessages" => Self::CharHistory,
 			b"personality" | b"charpersona" => Self::Personality,
 			b"description" | b"chardesc" => Self::Description,
 			b"scenario" => Self::Scenario,

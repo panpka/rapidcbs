@@ -8,8 +8,9 @@ use std::ops::Range;
 
 use crate::engine::lexer::{self, Token};
 use crate::engine::stack::{Frame, Purity, State};
-use crate::error::Result;
-use crate::input::{CompatFlags, Context, RISU_SCOPE_LIMIT};
+use crate::error::{Error, Result};
+use crate::input::{CompatFlags, Context, ListContext, RISU_SCOPE_LIMIT};
+use crate::jsimpl::json::{Item, ItemsWriter};
 use crate::jsimpl::{self, JsStr, JsString};
 
 const SCAN_ROOM: usize = RISU_SCOPE_LIMIT / 2;
@@ -27,6 +28,7 @@ pub(super) enum Block {
 	Escape { keep: bool },
 	Each { keep: bool },
 	Func,
+	Seal,
 	Marker,
 }
 
@@ -93,7 +95,11 @@ pub(super) fn open(state: &mut State<'_>, frame: &mut Frame<'_>, start: usize) {
 		}
 		return;
 	}
-	let Some(block) = Block::resolve(state.ctx, dat) else {
+	let block = match state.in_history() && dat.starts_with("#seal ") {
+		true => Some(Block::Seal),
+		false => Block::resolve(state.ctx, dat),
+	};
+	let Some(block) = block else {
 		return state.buf.push("}}"); // keep as text
 	};
 	let block = match block {
@@ -191,6 +197,7 @@ pub(super) fn close<'eng>(
 		}
 		Block::Each { keep } => return each::close(state, frame, start, body, keep),
 		Block::Func => func::close(state, start, body),
+		Block::Seal => return seal(state, start, body),
 		Block::Marker => unreachable!(),
 	}
 	Ok(())
@@ -413,4 +420,32 @@ fn normalize_into(body: &JsStr, out: &mut JsString) {
 			unit => unit,
 		});
 	}
+}
+
+fn seal(state: &mut State<'_>, start: usize, body: usize) -> Result<()> {
+	let head = state.buf.block_head(start, body);
+	let at: usize =
+		head["#seal ".len()..].to_string_lossy().parse().expect("own source");
+	let limit = state.alloc_left();
+	let msg = match at.checked_sub(1) {
+		Some(i) => state.ctx.get_list_item(ListContext::Messages, i),
+		None => Some(JsStr::from_str("{\"role\":\"char\",\"data\":\"\"}")),
+	};
+	let mut item = JsString::new();
+	// not an object: Risu throws
+	let fits = msg
+		.and_then(Item::parse)
+		.and_then(|m| {
+			m.push_set(&mut item, "data".as_ref(), Some(state.buf.block_body(body)), limit)
+		})
+		.ok_or(Error::Throw)?;
+	state.tmp.clear();
+	// one-element array, used without its `[`
+	let quoted =
+		ItemsWriter::new(&mut state.tmp, limit + 1).and_then(|mut w| w.push_str(&item));
+	if !fits || quoted.is_none() {
+		return Err(state.alloc_err());
+	}
+	state.buf.replace_tag(start, &state.tmp[1..]);
+	state.spend(state.tmp.len() - 1)
 }

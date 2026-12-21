@@ -512,6 +512,12 @@ mod vocab {
 		"if 0\n",
 		"{{/each}}",
 		"{{/func}}",
+		// history internals: must stay inert in user text
+		"{{history}}",
+		"{{msg::0}}",
+		"msg::0",
+		"{{#seal 0}}",
+		"{{/seal}}",
 		// functions & variables
 		"{{arg::1}}",
 		"call::f",
@@ -675,6 +681,7 @@ mod vocab {
 		"#func",
 		"#each",
 		"#each [1]",
+		"#seal 0",
 	];
 	// Builtins and arguments (deterministic builtins only; all ASCII)
 	const BUILTINS: &[&str] = &[
@@ -706,6 +713,13 @@ mod vocab {
 		"role",
 		"isfirstmsg",
 		"isfirstmessage",
+		"messageunixtimearray",
+		"history",
+		"messages",
+		"userhistory",
+		"usermessages",
+		"charhistory",
+		"charmessages",
 		// prompt
 		"personality",
 		"charpersona",
@@ -922,6 +936,26 @@ mod vocab {
 		"😀",
 		"é",
 		"\u{1}",
+		// keyword args: metadata keys, filter modes, history::role
+		"mobile",
+		"local",
+		"node",
+		"risutype",
+		"version",
+		"majorversion",
+		"language",
+		"browserlanguage",
+		"modelshortname",
+		"modelname",
+		"modelinternalid",
+		"modelformat",
+		"modelprovider",
+		"modeltokenizer",
+		"maxcontext",
+		"imateapot",
+		"nonempty",
+		"unique",
+		"role",
 	];
 	// JSON items
 	const NUMS: &[&str] = &[

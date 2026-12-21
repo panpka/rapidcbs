@@ -1,16 +1,14 @@
 mod block;
 mod builtins;
-mod frame;
 mod lexer;
-mod state;
+mod stack;
 
 use std::borrow::Cow;
 use std::ops::Range;
 
 use builtins::Eval;
-use frame::Frame;
 use lexer::Token;
-use state::{Buffer, State};
+use stack::{Buffer, Callee, Frame, Purity, State};
 
 use crate::error::{Error, Result};
 use crate::input::{Context, Options, RISU_SCOPE_LIMIT};
@@ -26,104 +24,55 @@ pub fn render<'src>(
 	};
 	let mut out = JsString::with_capacity(src.len());
 	out.push_str(head);
-	let state = State::new(opt, ctx, Buffer::new(&mut out));
-	let mut frame = Frame::new(Cow::Borrowed(tail), false, state.buf.scope_depth(), 0);
+	let state = State::new(opt, ctx, Buffer::new(out));
+	let mut frame = Frame::new(Cow::Borrowed(tail), 0, 0);
 	frame.funcs = state.funcs.fork();
-	exec(state, frame)?;
-	Ok(Cow::Owned(out))
+	exec(state, frame).map(Cow::Owned)
 }
 
-fn exec<'eng>(mut state: State<'eng>, mut frame: Frame<'eng>) -> Result<()> {
-	let mut callers: Vec<Frame<'eng>> = Vec::new();
+fn exec<'eng>(mut state: State<'eng>, mut frame: Frame<'eng>) -> Result<JsString> {
 	loop {
-		match resume(&mut state, &mut frame) {
-			Ok(Some(callee)) => {
-				if callers.len() >= state.opt.budget.depth as usize {
-					return Err(Error::DepthBudget { limit: state.opt.budget.depth });
-				}
-				callers.push(frame);
-				frame = callee;
-			}
-			Ok(None) => {
-				let Some(mut caller) = callers.pop() else {
-					return Ok(());
-				};
-				if frame.prompt {
-					state.leave_prompt(&mut caller);
-				}
-				state.buf.close_frame(&frame);
-				frame = caller;
-			}
-			Err(Error::Throw) if state.nested() => {
-				frame = unwind(&mut state, frame, &mut callers);
-			}
+		match run(&mut state, &mut frame) {
+			Ok(()) => return Ok(state.buf.into_output()),
+			Err(Error::Throw) => frame = state.unwind(frame.scopes(), frame.base())?,
 			Err(error) => return Err(error),
 		}
 	}
 }
 
-fn resume<'eng>(
-	state: &mut State<'eng>,
-	frame: &mut Frame<'eng>,
-) -> Result<Option<Frame<'eng>>> {
-	let depth = frame.depth();
+fn run<'eng>(state: &mut State<'eng>, frame: &mut Frame<'eng>) -> Result<()> {
 	loop {
 		let Some(token) = lexer::next(frame.source.as_bytes(), &mut frame.cursor) else {
-			state.buf.unwind_frame(depth, state.opt.compat.scope_limit);
-			return Ok(None);
+			state.buf.unwind_frame(frame.scopes(), state.opt.compat.scope_limit);
+			if !state.finish(frame) {
+				return Ok(());
+			}
+			continue;
 		};
 		match token {
 			Token::Text { start, end } => {
 				state.buf.push(&frame.source[start as usize..end as usize]);
 			}
-			Token::Open => {
-				if let Some(callee) = open(state, frame)? {
-					return Ok(Some(callee));
-				}
-			}
-			Token::Close => {
-				if let Some(callee) = close(state, frame)? {
-					return Ok(Some(callee));
-				}
-			}
+			Token::Open => open(state, frame)?,
+			Token::Close => close(state, frame)?,
 			Token::LegacyOpen => state.buf.open_tag(),
-			Token::LegacyClose => close_legacy(state, depth),
+			Token::LegacyClose => close_legacy(state, frame.scopes()),
 		}
 	}
 }
 
-fn unwind<'eng>(
-	state: &mut State<'eng>,
-	mut frame: Frame<'eng>,
-	callers: &mut Vec<Frame<'eng>>,
-) -> Frame<'eng> {
-	loop {
-		let mut caller = callers.pop().expect("a prompt render has a caller");
-		if frame.prompt {
-			let tag = state.leave_prompt(&mut caller);
-			let tag = tag.expect("kept with `render_throw`");
-			state.buf.restore_tag(frame.origin(), frame.depth(), &tag);
-			return caller;
-		}
-		frame = caller;
-	}
-}
-
-fn open<'eng>(
-	state: &mut State<'eng>,
-	frame: &mut Frame<'eng>,
-) -> Result<Option<Frame<'eng>>> {
+fn open<'eng>(state: &mut State<'eng>, frame: &mut Frame<'eng>) -> Result<()> {
 	let at = frame.cursor;
 	let bytes = frame.source.as_bytes();
 	let Some(Token::Text { start, end }) = lexer::next(bytes, &mut frame.cursor) else {
 		frame.cursor = at;
 		state.buf.open_tag();
-		return Ok(None);
+		return Ok(());
 	};
 	let body = &bytes[start as usize..end as usize];
-	let depth = state.buf.scope_depth() + 1 - frame.depth();
+	let depth = state.buf.scope_depth() + 1 - frame.scopes();
 	let leaf = bytes[end as usize..].starts_with(b"}}")
-		&& !frame.pure
+		&& frame.purity == Purity::Normal
 		&& !matches!(body[0], b'#' | b':' | b'/')
 		&& !body.starts_with(b"call::")
 		&& !(state.opt.compat.scope_limit && depth >= RISU_SCOPE_LIMIT);
@@ -133,38 +82,34 @@ fn open<'eng>(
 	}
 	state.buf.open_tag();
 	state.buf.push(&frame.source[start as usize..end as usize]);
-	Ok(None)
+	Ok(())
 }
 
-fn close<'eng>(
-	state: &mut State<'eng>,
-	frame: &mut Frame<'eng>,
-) -> Result<Option<Frame<'eng>>> {
-	let Some(start) = state.buf.close_tag(frame.depth(), state.opt.compat.scope_limit)
+fn close<'eng>(state: &mut State<'eng>, frame: &mut Frame<'eng>) -> Result<()> {
+	let Some(start) = state.buf.close_tag(frame.scopes(), state.opt.compat.scope_limit)
 	else {
 		state.buf.push("}}");
-		return Ok(None);
+		return Ok(());
 	};
 	match state.buf.tag_body(start).as_bytes() {
 		[b'#' | b':', ..] => {
 			block::open(state, frame, start);
-			return Ok(None);
+			return Ok(());
 		}
 		// `/...` closes blocks; `//...` is comment
 		[b'/', rest @ ..] if !rest.starts_with(b"/") => {
-			if let Some((block, open, body)) = state.buf.close_block(frame.depth()) {
-				block::close(state, frame, block, open, body, start)?;
-				return Ok(None);
+			if let Some((block, open, body)) = state.buf.close_block(frame.scopes()) {
+				return block::close(state, frame, block, open, body, start);
 			}
 		}
-		[b'c', b'a', b'l', b'l', b':', b':', ..] if !frame.skip => {
-			return block::call(state, start);
+		[b'c', b'a', b'l', b'l', b':', b':', ..] if frame.purity != Purity::Opaque => {
+			return block::call(state, frame, start);
 		}
 		_ => {}
 	}
-	if frame.pure {
+	if frame.purity != Purity::Normal {
 		state.buf.push("}}"); // keep as text
-		return Ok(None);
+		return Ok(());
 	}
 	eval(state, frame, start, None)
 }
@@ -197,15 +142,13 @@ fn eval<'eng>(
 	frame: &mut Frame<'eng>,
 	start: usize,
 	leaf: Option<Range<u32>>,
-) -> Result<Option<Frame<'eng>>> {
+) -> Result<()> {
 	state.tmp.clear();
-	let compat = state.opt.compat;
-	// Risu bug: prompt render never gets `visualize`
-	let visualize = state.opt.visualize && !(compat.drop_visualize && state.nested());
 	let tag = match &leaf {
 		Some(body) => &frame.source[body.start as usize..body.end as usize],
 		None => state.buf.tag_body(start),
 	};
+	let visualize = state.visualize();
 	let before = state.alloc_left();
 	let mut left = before;
 	let result = builtins::eval(
@@ -217,8 +160,12 @@ fn eval<'eng>(
 		tag,
 		&mut state.tmp,
 	);
-	// rare: these two read the tag from output
-	if let (Some(body), None | Some(Eval::Render(_))) = (leaf, &result) {
+	let keep = match &result {
+		None => true,
+		Some(Eval::Render(_)) => state.opt.compat.render_throw,
+		_ => false,
+	};
+	if keep && let Some(body) = leaf {
 		state.buf.push("{{");
 		state.buf.push(&frame.source[body.start as usize..body.end as usize]);
 	}
@@ -234,18 +181,18 @@ fn eval<'eng>(
 		Some(Eval::Num(x)) => state.buf.replace_tag_num(start, x),
 		Some(Eval::Render(text)) => {
 			let source = text.to_owned();
-			return state.enter_prompt(frame, start, source);
+			return state.enter(frame, start, Callee::Prompt, source);
 		}
 		Some(Eval::Return) => {
 			state.exit(frame);
 			0
 		}
 		Some(Eval::Bkspc) => {
-			state.buf.erase(start, frame.depth(), frame.base(), true);
+			state.buf.erase(start, frame.scopes(), frame.base(), true);
 			0
 		}
 		Some(Eval::Erase) => {
-			state.buf.erase(start, frame.depth(), frame.base(), false);
+			state.buf.erase(start, frame.scopes(), frame.base(), false);
 			0
 		}
 		Some(Eval::Over) => return Err(state.alloc_err()),
@@ -256,8 +203,7 @@ fn eval<'eng>(
 		}
 	};
 	// output size + work a builtin charged
-	state.spend(len + (before - left))?;
-	Ok(None)
+	state.spend(len + (before - left))
 }
 
 fn ends_with_lead(s: &JsStr) -> bool {

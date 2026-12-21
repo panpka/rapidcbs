@@ -1,8 +1,7 @@
 use std::ops::Range;
 
 use super::{Block, SkipMode, Stop};
-use crate::engine::frame::Frame;
-use crate::engine::state::State;
+use crate::engine::stack::{Frame, Purity, State};
 use crate::input::Context;
 use crate::jsimpl::{self, JsStr, JsString};
 
@@ -53,7 +52,7 @@ pub(super) fn swap(
 	truthy: bool,
 	keep: bool,
 ) {
-	let (_, start, body) = state.buf.close_block(frame.depth()).expect("top block");
+	let (_, start, body) = state.buf.close_block(frame.scopes()).expect("top block");
 	state.buf.clear_tag(tag);
 	// truthy: then arm ends; falsy: drop skipped arm
 	let kept =
@@ -64,8 +63,7 @@ pub(super) fn swap(
 	}
 	let at = state.buf.len();
 	state.buf.open_block(at, Block::LazyWhen { truthy, keep, eval: !truthy });
-	frame.pure = truthy;
-	frame.skip = truthy;
+	frame.purity = if truthy { Purity::Opaque } else { Purity::Normal };
 }
 
 pub(super) fn crop(

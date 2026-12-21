@@ -1,10 +1,8 @@
-use std::borrow::Cow;
 use std::mem;
 
 use rustc_hash::FxHashMap;
 
-use crate::engine::frame::Frame;
-use crate::engine::state::State;
+use crate::engine::stack::{Callee, Frame, State};
 use crate::error::Result;
 use crate::input::{RISU_STACK_LIMIT, STACK_LIMIT_TEXT};
 use crate::jsimpl::{self, JsStr, JsString, Replacer};
@@ -19,18 +17,27 @@ pub(super) fn close(state: &mut State<'_>, start: usize, body: usize) {
 
 pub(crate) fn call<'eng>(
 	state: &mut State<'eng>,
+	frame: &mut Frame<'eng>,
 	start: usize,
-) -> Result<Option<Frame<'eng>>> {
+) -> Result<()> {
 	let rest = &state.buf.tag_body(start)["call::".len()..];
-	let Some(source) = state.funcs.expand(rest, state.opt.compat.stack_limit) else {
-		state.buf.push("}}"); // keep as text
-		return Ok(None);
-	};
-	let mut frame = state.buf.open_frame(Cow::Owned(source), start);
-	state.spend(frame.len())?;
-	state.funcs.count_call();
-	frame.funcs = state.funcs.fork();
-	Ok(Some(frame))
+	match state.funcs.expand(rest, state.opt.compat.stack_limit) {
+		Expand::Missing => {
+			state.buf.push("}}"); // keep as text
+			Ok(())
+		}
+		Expand::Limit => {
+			state.buf.replace_tag(start, STACK_LIMIT_TEXT.as_ref());
+			state.spend(STACK_LIMIT_TEXT.len())
+		}
+		Expand::Body(source) => state.enter(frame, start, Callee::Func, source),
+	}
+}
+
+enum Expand {
+	Missing,
+	Limit,
+	Body(JsString),
 }
 
 #[derive(Default)]
@@ -60,27 +67,21 @@ impl Funcs {
 		}
 	}
 
-	fn calls_over(&self, more: u8, limited: bool) -> bool {
-		limited && self.calls.saturating_add(more) > RISU_STACK_LIMIT
-	}
-
-	fn count_call(&mut self) {
-		self.calls = self.calls.saturating_add(1);
-	}
-
-	fn expand(&mut self, rest: &JsStr, limited: bool) -> Option<JsString> {
-		if self.calls_over(0, limited) {
-			return Some(JsString::from(STACK_LIMIT_TEXT));
+	fn expand(&mut self, rest: &JsStr, limited: bool) -> Expand {
+		if limited && self.calls > RISU_STACK_LIMIT {
+			return Expand::Limit;
 		}
-		let args: Vec<&JsStr> = rest.split("::").collect();
-		let body = self.defs.get(args[0])?;
+		let args = rest.split("::");
+		let Some(mut data) = self.defs.get(args.clone().next().unwrap()).cloned() else {
+			return Expand::Missing;
+		};
 		self.called = true;
-		if self.calls_over(1, limited) {
-			return Some(JsString::from(STACK_LIMIT_TEXT));
+		if !self.enter(limited) {
+			return Expand::Limit;
 		}
-		let (mut data, mut next) = (body.clone(), JsString::new());
+		let mut next = JsString::new();
 		let mut pattern = JsString::from("{{arg::");
-		for (i, arg) in args.iter().enumerate() {
+		for (i, arg) in args.enumerate() {
 			pattern.truncate("{{arg::".len());
 			jsimpl::push_number(&mut pattern, i as f64);
 			pattern.push_str("}}");
@@ -92,6 +93,6 @@ impl Funcs {
 			replacer.push(&mut next, arg);
 			mem::swap(&mut data, &mut next);
 		}
-		Some(data)
+		Expand::Body(data)
 	}
 }

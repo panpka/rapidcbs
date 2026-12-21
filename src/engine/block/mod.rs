@@ -6,9 +6,8 @@ pub(super) use func::{Funcs, call};
 
 use std::ops::Range;
 
-use crate::engine::frame::Frame;
 use crate::engine::lexer::{self, Token};
-use crate::engine::state::State;
+use crate::engine::stack::{Frame, Purity, State};
 use crate::error::Result;
 use crate::input::{CompatFlags, Context, RISU_SCOPE_LIMIT};
 use crate::jsimpl::{self, JsStr, JsString};
@@ -79,12 +78,12 @@ pub(super) fn open(state: &mut State<'_>, frame: &mut Frame<'_>, start: usize) {
 	// own `:else`: swap arms
 	if dat == ":else"
 		&& let Some(Block::LazyWhen { truthy, keep, eval }) =
-			state.buf.top_block(frame.depth())
+			state.buf.top_block(frame.scopes())
 		&& truthy == eval
 	{
 		return when::swap(state, frame, start, truthy, keep);
 	}
-	if frame.pure {
+	if frame.purity != Purity::Normal {
 		// `:else` has no matching `{{/}}`
 		let marker = dat != ":else";
 		state.buf.push("}}"); // keep as text
@@ -125,9 +124,13 @@ pub(super) fn open(state: &mut State<'_>, frame: &mut Frame<'_>, start: usize) {
 		}
 		block => block,
 	};
-	frame.pure = block.is_pure();
-	frame.skip = frame.pure
-		&& (!state.opt.compat.eager_call || matches!(block, Block::LazyWhen { .. }));
+	frame.purity = if !block.is_pure() {
+		Purity::Normal
+	} else if !state.opt.compat.eager_call || matches!(block, Block::LazyWhen { .. }) {
+		Purity::Opaque
+	} else {
+		Purity::Pure
+	};
 	state.buf.open_block(start, block);
 }
 
@@ -145,8 +148,7 @@ pub(super) fn close<'eng>(
 	}
 	state.buf.clear_tag(end);
 	if block.is_pure() {
-		frame.pure = false;
-		frame.skip = false;
+		frame.purity = Purity::Normal;
 	}
 	let text = state.buf.block_body(body);
 	match block {
@@ -200,7 +202,7 @@ pub(super) fn skip(
 	mode: SkipMode,
 ) -> Option<Stop> {
 	let compat = state.opt.compat;
-	if compat.scope_limit && state.buf.scope_depth() - frame.depth() >= SCAN_ROOM {
+	if compat.scope_limit && state.buf.scope_depth() - frame.scopes() >= SCAN_ROOM {
 		return None;
 	}
 	let (end, stop) = scan_skip(&frame.source, frame.cursor, mode, compat)?;

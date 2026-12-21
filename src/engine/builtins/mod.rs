@@ -174,7 +174,6 @@ pub(super) fn eval<'a>(
 	}
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum Eval<'a> {
 	Borrowed(&'a JsStr),
 	Scratch,

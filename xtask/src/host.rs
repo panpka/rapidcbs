@@ -1,9 +1,5 @@
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use rcbs::{BoolContext, Context, JsStr, JsString, ListContext, TextContext};
 use rustc_hash::{FxHashMap, FxHashSet};
-
-const CYCLE: f64 = 146_097.0 * 86_400_000.0; // 400 years
 
 #[derive(Debug, Clone, Default)]
 pub struct Module {
@@ -22,8 +18,6 @@ pub struct Host {
 	pub curr_index: Option<usize>,
 	pub msg_times: Vec<Option<f64>>,
 	pub modules: Vec<Module>,
-	// `None`: UTC
-	pub zone: Option<TimeZone>,
 	pub locale_time: JsString,
 	pub locale_date: JsString,
 	pub now: f64,
@@ -110,19 +104,8 @@ impl Context for Host {
 		&self.locale_date
 	}
 
-	fn utc_offset(&mut self, time: f64) -> f64 {
-		let Some(zone) = &self.zone else {
-			return 0.0;
-		};
-		let min = Timestamp::MIN.as_millisecond() as f64;
-		let max = Timestamp::MAX.as_millisecond() as f64;
-		// far future: rules repeat every 400 years
-		let time = match time > max {
-			true => time - ((time - max) / CYCLE).ceil() * CYCLE,
-			false => time.max(min),
-		};
-		let at = Timestamp::from_millisecond(time as i64).expect("in range");
-		f64::from(zone.to_offset(at).seconds()) * 1000.0
+	fn utc_offset(&mut self, _time: f64) -> f64 {
+		0.0
 	}
 
 	fn now(&mut self) -> f64 {

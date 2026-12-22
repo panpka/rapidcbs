@@ -412,7 +412,7 @@ function push(text: string, ctx = false): number {
 }
 
 function pushOpt(text: undefined | string): number {
-	return text === undefined ? -1 : push(text, true);
+	return typeof text === "string" ? push(text, true) : -1;
 }
 
 function pull(ptr: number, len: number, wtf8 = true): string {

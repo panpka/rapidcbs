@@ -158,7 +158,7 @@ impl Utf16 {
 
 const PNPM: &str = "pnpm@11.28.10";
 const REPO: &str = "https://github.com/kwaroran/RisuAI.git";
-const COMMIT_HASH: &str = "7be37f64fce428868559963db3e966ade1808f1c";
+const COMMIT_HASH: &str = "95b12369d10604849a8b9b0fb3c6f401dd146afb";
 const WORKER_FILE: &str = "rcbs-worker.mjs";
 const WORKER_JS: &str = include_str!("../worker.mjs");
 

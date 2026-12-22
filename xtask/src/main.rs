@@ -176,6 +176,7 @@ fn fuzz(secs: Option<String>) -> Result {
 		"+nightly",
 		"fuzz",
 		"run",
+		"--sanitizer=none",
 		"differential",
 		"--",
 		"-max_len=2048",

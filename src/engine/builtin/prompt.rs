@@ -1,20 +1,36 @@
 use super::Eval;
-use crate::input::{Context, TextContext};
+use crate::input::{BoolContext, Context, TextContext};
 use crate::jsimpl::JsStr;
 
 pub(super) fn personality(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// group: Risu skips the parse
+	if ctx.get_bool(BoolContext::IsCharGroup) {
+		return Some(Eval::borrowed(JsStr::from_str("")));
+	}
 	Some(Eval::Render(ctx.get_text(TextContext::Personality)))
 }
 
 pub(super) fn description(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// group: Risu skips the parse
+	if ctx.get_bool(BoolContext::IsCharGroup) {
+		return Some(Eval::borrowed(JsStr::from_str("")));
+	}
 	Some(Eval::Render(ctx.get_text(TextContext::Description)))
 }
 
 pub(super) fn scenario(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// group: Risu skips the parse
+	if ctx.get_bool(BoolContext::IsCharGroup) {
+		return Some(Eval::borrowed(JsStr::from_str("")));
+	}
 	Some(Eval::Render(ctx.get_text(TextContext::Scenario)))
 }
 
 pub(super) fn exampledialogue(ctx: &mut dyn Context) -> Option<Eval<'_>> {
+	// group: Risu skips the parse
+	if ctx.get_bool(BoolContext::IsCharGroup) {
+		return Some(Eval::borrowed(JsStr::from_str("")));
+	}
 	Some(Eval::Render(ctx.get_text(TextContext::ExampleMsg)))
 }
 

@@ -161,6 +161,7 @@ pub enum BoolContext {
 	IsGreeting,
 	JailbreakOn,
 	CanPrefill,
+	IsCharGroup,
 }
 
 #[non_exhaustive]

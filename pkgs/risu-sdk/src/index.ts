@@ -51,6 +51,7 @@ const BOOL_KEYS = [
 	/* 1 */ "isGreeting",
 	/* 2 */ "jailbreakOn",
 	/* 3 */ "canPrefill",
+	/* 4 */ "isCharGroup",
 ] as const;
 const LIST_KEYS = [
 	/* 0 */ "messages",

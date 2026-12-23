@@ -50,8 +50,7 @@ pub(super) fn metadata<'a>(
 	// no key: Risu throws
 	let arg = args.next()?;
 	let key = match arg.to_lowercase().as_bytes() {
-		// Risu: parser never knows it is mobile
-		b"mobile" => return Some(Eval::bool(false)),
+		b"mobile" => return Some(Eval::bool(ctx.get_bool(BoolContext::IsMobile))),
 		b"local" => {
 			let platform = ctx.get_text(TextContext::Platform);
 			return Some(Eval::bool(platform.is_some_and(|p| *p == *"local")));

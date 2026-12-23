@@ -162,6 +162,7 @@ pub enum BoolContext {
 	JailbreakOn,
 	CanPrefill,
 	IsCharGroup,
+	IsMobile,
 }
 
 #[non_exhaustive]

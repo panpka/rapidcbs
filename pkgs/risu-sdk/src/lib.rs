@@ -479,6 +479,7 @@ fn bool_key(key: BoolContext) -> Option<u32> {
 		BoolContext::IsGreeting => 1,
 		BoolContext::JailbreakOn => 2,
 		BoolContext::CanPrefill => 3,
+		BoolContext::IsCharGroup => 4,
 		_ => return None,
 	})
 }

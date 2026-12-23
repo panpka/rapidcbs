@@ -253,8 +253,16 @@ export interface RCBSArgs {
  * - Other callbacks must not change chat variables during a render.
  * - Do not rely on side effects that depend on how many times `setChatVar` is called.
  *
- * Callbacks should not throw. If one does, the error is rethrown as-is from
- * {@link rcbsChatParser}, but the WASM instance is discarded and recreated.
+ * A callback may throw on purpose to abort the render, for example to fall back to
+ * another parser. The error is rethrown as-is from {@link rcbsChatParser}.
+ *
+ * Delayed writes can be flushed mid-render, so some `setChatVar` calls may already
+ * have reached the host before the error. A host that needs all-or-nothing writes
+ * must buffer them itself and save them only after {@link rcbsChatParser} returns:
+ * - Use a new buffer for each render.
+ * - `getChatVar` must read from the buffer first.
+ * - If the buffered value is `undefined`, `getChatVar` must return the variable's
+ *   default value, as if it were not set.
  */
 export interface RCBSHost<A> {
 	/** Returns the text context value for `key`, or `undefined` if missing. */
@@ -540,8 +548,11 @@ export function dropPanpkaRcbs(): boolean {
  *   re-entrant calls, budget or render errors, host callback errors, or
  *   `WebAssembly.RuntimeError`.
  *   If a host callback throws, any unflushed `setChatVar` writes are lost.
- *   On host callback errors and `WebAssembly.RuntimeError`, a new WASM instance is
- *   created for the next call.
+ *   For budget and render errors, writes made before the error are still passed to
+ *   `setChatVar`.
+ *   A new WASM instance is created for the next call after any failed render (host
+ *   callback errors, budget errors, render errors, or `WebAssembly.RuntimeError`),
+ *   but not on re-entrant calls or when WASM is not initialized.
  */
 export function rcbsChatParser<A extends RCBSArgs>(
 	text: string,
@@ -558,7 +569,7 @@ export function rcbsChatParser<A extends RCBSArgs>(
 	}
 	g_busy = true;
 	g_args = args;
-	let unwound = false;
+	let discard = false;
 	try {
 		let flags = 0;
 		flags |= args.runVar ? FLAG_RUN_VAR : 0;
@@ -571,9 +582,8 @@ export function rcbsChatParser<A extends RCBSArgs>(
 		const depth = Math.min(Math.max(args.budget?.depth ?? 0, 0), 0xffffffff);
 		const alloc = Math.min(Math.max(args.budget?.alloc ?? 0, 0), 0xffffffff);
 		const inst = instance();
-		unwound = true;
+		discard = true;
 		const status = inst.render(push(text), flags, depth, alloc);
-		unwound = false;
 		switch (status) {
 			case STATUS_BORROWED:
 				return text;
@@ -587,7 +597,7 @@ export function rcbsChatParser<A extends RCBSArgs>(
 				throw new Error(`RCBS: illegal status (got ${status})`);
 		}
 	} catch (e) {
-		if (unwound && g_wasm !== undefined) {
+		if (discard && g_wasm !== undefined) {
 			const inst = new WebAssembly.Instance(g_wasm, g_imports);
 			g_heap = undefined;
 			g_inst = inst.exports as unknown as RCBSInstance;

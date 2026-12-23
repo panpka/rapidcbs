@@ -4,6 +4,13 @@
 
 Rust로 작성된 초고속 RisuAI CBS(Curly Braced Syntax) 템플릿 엔진입니다.
 
+## 사용하는 프로젝트
+
+| 프로젝트                                             | 버전       | 패키지                                 | 적용 방식               |
+| ---------------------------------------------------- | ---------- | -------------------------------------- | ----------------------- |
+| [RisuBard](https://github.com/rpaddict/RisuBard)     | v1.1.7부터 | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
+| [RisuPost](https://github.com/skylight0331/RisuPost) | v1.4.2부터 | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 실험적 기능 (선택 사항) |
+
 ## 사용법
 
 `Cargo.toml`에 크레이트를 추가합니다:

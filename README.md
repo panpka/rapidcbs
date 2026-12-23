@@ -4,6 +4,13 @@ English | [한국어](README.ko.md)
 
 Extremely fast RisuAI CBS (Curly Braced Syntax) template engine written in Rust.
 
+## Used by
+
+| Project                                              | Since  | Package                             | Status                      |
+| ---------------------------------------------------- | ------ | ----------------------------------- | --------------------------- |
+| [RisuBard](https://github.com/rpaddict/RisuBard)     | v1.1.7 | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |
+| [RisuPost](https://github.com/skylight0331/RisuPost) | v1.4.2 | [Risu SDK](pkgs/risu-sdk/README.md) | Opt-in experimental feature |
+
 ## Usage
 
 Add the crate to your `Cargo.toml`:

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/*']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -57,10 +57,7 @@ jobs:
           cargo +"$msrv" check -p pka-rapidcbs
 
   miri:
-    if: >-
-      github.event_name == 'pull_request' ||
-      startsWith(github.ref, 'refs/heads/release/') ||
-      github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

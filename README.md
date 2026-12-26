@@ -6,10 +6,13 @@ Extremely fast RisuAI CBS (Curly Braced Syntax) template engine written in Rust.
 
 ## Used by
 
-| Project                                              | Since  | Package                             | Status                      |
-| ---------------------------------------------------- | ------ | ----------------------------------- | --------------------------- |
-| [RisuBard](https://github.com/rpaddict/RisuBard)     | v1.1.7 | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |
-| [RisuPost](https://github.com/skylight0331/RisuPost) | v1.4.2 | [Risu SDK](pkgs/risu-sdk/README.md) | Opt-in experimental feature |
+| Project                                              | Since        | Package                             | Status                      |
+| ---------------------------------------------------- | ------------ | ----------------------------------- | --------------------------- |
+| [RisuAI](https://github.com/kwaroran/Risuai)         | v2026.12.240 | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |
+| [RisuBard](https://github.com/rpaddict/RisuBard)     | v1.1.7       | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |
+| [RisuPost](https://github.com/skylight0331/RisuPost) | v1.4.2       | [Risu SDK](pkgs/risu-sdk/README.md) | Opt-in experimental feature |
+| [RisuTanium](https://github.com/yor42/RisuTanium)    | v0.1.4       | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |
+| [Uimori](https://github.com/woduseh/Uimori)          | v1.0.0       | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |
 
 ## Usage
 

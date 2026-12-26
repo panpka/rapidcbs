@@ -11,6 +11,8 @@ const STATUS_OWN_UTF8 = 1;
 const STATUS_OWN_WTF8 = 2;
 const STATUS_ERR = 3;
 
+const MEMORY_KEEP = 16 * 1024 * 1024;
+
 const TEXT_KEYS = [
 	/*  0 */ "userName",
 	/*  1 */ "persona",
@@ -186,6 +188,7 @@ let g_wasm: undefined | WebAssembly.Module;
 let g_init: undefined | Promise<void>;
 
 let g_inst: undefined | RCBSInstance;
+let g_dead: undefined | WeakRef<WebAssembly.Memory>;
 let g_heap: undefined | Uint8Array;
 let g_host: undefined | RCBSHost<unknown>;
 let g_args: unknown;
@@ -358,9 +361,22 @@ export interface RCBSHost<A> {
 
 function instance(): RCBSInstance {
 	if (g_inst === undefined) {
-		throw new Error("RCBS: WASM is not initialized");
+		if (g_wasm === undefined) {
+			throw new Error("RCBS: WASM is not initialized");
+		}
+		const inst = new WebAssembly.Instance(g_wasm, g_imports);
+		g_inst = inst.exports as unknown as RCBSInstance;
 	}
 	return g_inst;
+}
+
+function discard(): void {
+	const memory = g_inst?.memory;
+	if (memory !== undefined && memory.buffer.byteLength > MEMORY_KEEP) {
+		g_dead = new WeakRef(memory);
+	}
+	g_inst = undefined;
+	g_heap = undefined;
 }
 
 function heap(): Uint8Array {
@@ -524,13 +540,12 @@ export function initPanpkaRcbs<A>(
  *   if busy.
  */
 export function dropPanpkaRcbs(): boolean {
-	if (g_busy || (g_init !== undefined && g_inst === undefined)) {
+	if (g_busy || (g_init !== undefined && g_wasm === undefined)) {
 		return false;
 	}
 	g_init = undefined;
+	discard();
 	g_wasm = undefined;
-	g_inst = undefined;
-	g_heap = undefined;
 	g_host = undefined;
 	return true;
 }
@@ -551,9 +566,9 @@ export function dropPanpkaRcbs(): boolean {
  *   If a host callback throws, any unflushed `setChatVar` writes are lost.
  *   For budget and render errors, writes made before the error are still passed to
  *   `setChatVar`.
- *   A new WASM instance is created for the next call after any failed render (host
- *   callback errors, budget errors, render errors, or `WebAssembly.RuntimeError`),
- *   but not on re-entrant calls or when WASM is not initialized.
+ *   Host callback errors and `WebAssembly.RuntimeError` discard the WASM instance
+ *   for the next call; budget and render errors reuse it unless discarded to free
+ *   memory.
  */
 export function rcbsChatParser<A extends RCBSArgs>(
 	text: string,
@@ -570,7 +585,7 @@ export function rcbsChatParser<A extends RCBSArgs>(
 	}
 	g_busy = true;
 	g_args = args;
-	let discard = false;
+	let broken = false;
 	try {
 		let flags = 0;
 		flags |= args.runVar ? FLAG_RUN_VAR : 0;
@@ -583,8 +598,9 @@ export function rcbsChatParser<A extends RCBSArgs>(
 		const depth = Math.min(Math.max(args.budget?.depth ?? 0, 0), 0xffffffff);
 		const alloc = Math.min(Math.max(args.budget?.alloc ?? 0, 0), 0xffffffff);
 		const inst = instance();
-		discard = true;
+		broken = true;
 		const status = inst.render(push(text), flags, depth, alloc);
+		broken = false;
 		switch (status) {
 			case STATUS_BORROWED:
 				return text;
@@ -597,14 +613,17 @@ export function rcbsChatParser<A extends RCBSArgs>(
 			default:
 				throw new Error(`RCBS: illegal status (got ${status})`);
 		}
-	} catch (e) {
-		if (discard && g_wasm !== undefined) {
-			const inst = new WebAssembly.Instance(g_wasm, g_imports);
-			g_heap = undefined;
-			g_inst = inst.exports as unknown as RCBSInstance;
-		}
-		throw e;
 	} finally {
+		if (broken) {
+			discard();
+		} else if (
+			g_inst !== undefined &&
+			g_inst.memory.buffer.byteLength > MEMORY_KEEP &&
+			g_dead?.deref() === undefined
+		) {
+			// WASM memory never shrinks; replace it once the last one is collected.
+			discard();
+		}
 		g_args = undefined;
 		g_busy = false;
 	}

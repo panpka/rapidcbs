@@ -6,13 +6,14 @@ Rust로 작성된 초고속 RisuAI CBS(Curly Braced Syntax) 템플릿 엔진입�
 
 ## 사용하는 프로젝트
 
-| 프로젝트                                             | 버전             | 패키지                                 | 적용 방식               |
-| ---------------------------------------------------- | ---------------- | -------------------------------------- | ----------------------- |
-| [RisuAI](https://github.com/kwaroran/Risuai)         | v2026.12.240부터 | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
-| [RisuBard](https://github.com/rpaddict/RisuBard)     | v1.1.7부터       | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
-| [RisuPost](https://github.com/skylight0331/RisuPost) | v1.4.2부터       | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 실험적 기능 (선택 사항) |
-| [RisuTanium](https://github.com/yor42/RisuTanium)    | v0.1.4부터       | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
-| [Uimori](https://github.com/woduseh/Uimori)          | v1.0.0부터       | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
+| 프로젝트                                                      | 버전             | 패키지                                 | 적용 방식               |
+| ------------------------------------------------------------- | ---------------- | -------------------------------------- | ----------------------- |
+| [PocketRisu-Kei](https://github.com/seto-sama/PocketRisu-Kei) | v2.6.0부터       | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
+| [RisuAI](https://github.com/kwaroran/Risuai)                  | v2026.12.240부터 | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
+| [RisuBard](https://github.com/rpaddict/RisuBard)              | v1.1.7부터       | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
+| [RisuPost](https://github.com/skylight0331/RisuPost)          | v1.4.2부터       | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 실험적 기능 (선택 사항) |
+| [RisuTanium](https://github.com/yor42/RisuTanium)             | v0.1.4부터       | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
+| [Uimori](https://github.com/woduseh/Uimori)                   | v1.0.0부터       | [Risu SDK](pkgs/risu-sdk/README.ko.md) | 기본 CBS 파서           |
 
 ## 사용법
 

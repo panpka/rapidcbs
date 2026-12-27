@@ -8,6 +8,7 @@ Extremely fast RisuAI CBS (Curly Braced Syntax) template engine written in Rust.
 
 | Project                                                       | Since        | Package                             | Status                      |
 | ------------------------------------------------------------- | ------------ | ----------------------------------- | --------------------------- |
+| [PocketRisu](https://github.com/PocketRisu/PocketRisu)        | v1.20.1      | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |
 | [PocketRisu-Kei](https://github.com/seto-sama/PocketRisu-Kei) | v2.6.0       | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |
 | [RisuAI](https://github.com/kwaroran/Risuai)                  | v2026.12.240 | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |
 | [RisuBard](https://github.com/rpaddict/RisuBard)              | v1.1.7       | [Risu SDK](pkgs/risu-sdk/README.md) | Default CBS parser          |

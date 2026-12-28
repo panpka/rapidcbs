@@ -12,6 +12,8 @@ mod vars;
 pub(super) use history::item as history_item;
 pub(super) use vars::Vars;
 
+use memchr::memchr2;
+
 use crate::input::{Context, Options};
 use crate::jsimpl::{self, JsStr, JsString};
 
@@ -28,7 +30,7 @@ pub(super) fn eval<'a>(
 	if let Some(expr) = tag.strip_prefix("? ") {
 		return ops::calc(ctx, Some(expr));
 	}
-	let (name, mut args) = Args::from(tag);
+	let (name, mut args) = Args::from(tag)?;
 	match Builtin::resolve(name)? {
 		Builtin::User => vars::user(ctx),
 		Builtin::Char => vars::char(ctx),
@@ -240,13 +242,18 @@ impl<'a> Iterator for Args<'a> {
 impl<'a> Args<'a> {
 	const DONE: u32 = u32::MAX;
 
-	fn from(source: &'a JsStr) -> (&'a JsStr, Self) {
-		let Some(colon) = source.find(":") else {
-			return (source, Self { source, wide: false, at: Self::DONE });
+	fn from(source: &'a JsStr) -> Option<(&'a JsStr, Self)> {
+		let bytes = source.as_bytes();
+		let Some(colon) = memchr2(b':', b'{', bytes) else {
+			return Some((source, Self { source, wide: false, at: Self::DONE }));
 		};
+		// no builtin name contains `{`
+		if bytes[colon] == b'{' {
+			return None;
+		}
 		let wide = source[colon + 1..].starts_with(":");
 		let at = (colon + 1 + usize::from(wide)) as u32;
-		(&source[..colon], Self { source, wide, at })
+		Some((&source[..colon], Self { source, wide, at }))
 	}
 
 	fn source(&self) -> &'a JsStr {

@@ -79,50 +79,64 @@ const g_imports: WebAssembly.Imports = {
 	env: {
 		get_text(key: number): number {
 			const k = TEXT_KEYS[key];
-			return k === undefined ? -1 : pushOpt(host().getText(k, g_args));
+			if (k === undefined) {
+				return -1;
+			}
+			return pushOpt(call((h) => h.getText(k, g_args)));
 		},
 
 		get_bool(key: number): number {
 			const k = BOOL_KEYS[key];
-			return k !== undefined && host().getBool(k, g_args) ? 1 : 0;
+			if (k !== undefined && call((h) => h.getBool(k, g_args))) {
+				return 1;
+			}
+			return 0;
 		},
 
 		get_list_item(key: number, at: number): number {
 			const k = LIST_KEYS[key];
-			return k === undefined ? -1 : pushOpt(host().getListItem(k, at, g_args));
+			if (k === undefined) {
+				return -1;
+			}
+			return pushOpt(call((h) => h.getListItem(k, at, g_args)));
 		},
 
 		get_list_len(key: number): number {
 			const k = LIST_KEYS[key];
-			return k === undefined ? -1 : (host().getListLen(k, g_args) ?? -1);
+			if (k === undefined) {
+				return -1;
+			}
+			return call((h) => h.getListLen(k, g_args)) ?? -1;
 		},
 
 		set_chat_var(kp: number, kl: number, vp: number, vl: number, wf: number): void {
-			host().setChatVar(
-				pull(kp, kl, (wf & 1) === 0),
-				pullOpt(vp, vl, (wf & 2) === 0),
-				g_args,
+			call((h) =>
+				h.setChatVar(
+					pull(kp, kl, (wf & 1) === 0),
+					pullOpt(vp, vl, (wf & 2) === 0),
+					g_args,
+				),
 			);
 		},
 
 		get_chat_var(kp: number, kl: number, wf: number): number {
-			return pushOpt(host().getChatVar(pull(kp, kl, wf === 0), g_args));
+			return pushOpt(call((h) => h.getChatVar(pull(kp, kl, wf === 0), g_args)));
 		},
 
 		get_global_var(kp: number, kl: number, wf: number): number {
-			return pushOpt(host().getGlobalVar(pull(kp, kl, wf === 0), g_args));
+			return pushOpt(call((h) => h.getGlobalVar(pull(kp, kl, wf === 0), g_args)));
 		},
 
 		get_curr_index(): number {
-			return host().getCurrIndex(g_args) ?? -1;
+			return call((h) => h.getCurrIndex(g_args)) ?? -1;
 		},
 
 		get_last_msg(rp: number, rl: number, end: number, wf: number): number {
-			return host().getLastMsg(pull(rp, rl, wf === 0), end, g_args) ?? -1;
+			return call((h) => h.getLastMsg(pull(rp, rl, wf === 0), end, g_args)) ?? -1;
 		},
 
 		get_msg_time(at: number, out: number): number {
-			const time = host().getMsgTime(at, g_args);
+			const time = call((h) => h.getMsgTime(at, g_args));
 			if (time === undefined) {
 				return MSG_TIME_NONE;
 			}
@@ -134,52 +148,72 @@ const g_imports: WebAssembly.Imports = {
 		},
 
 		is_module_enabled(np: number, nl: number, wf: number): number {
-			return host().isModuleEnabled(pullOpt(np, nl, wf === 0), g_args) ? 1 : 0;
+			if (call((h) => h.isModuleEnabled(pullOpt(np, nl, wf === 0), g_args))) {
+				return 1;
+			}
+			return 0;
 		},
 
 		get_module_asset(np: number, nl: number, at: number, wf: number): number {
-			return pushOpt(host().getModuleAsset(pullOpt(np, nl, wf === 0), at, g_args));
+			return pushOpt(
+				call((h) => h.getModuleAsset(pullOpt(np, nl, wf === 0), at, g_args)),
+			);
 		},
 
 		get_module_asset_len(np: number, nl: number, wf: number): number {
-			return host().getModuleAssetLen(pullOpt(np, nl, wf === 0), g_args) ?? -1;
+			return (
+				call((h) => h.getModuleAssetLen(pullOpt(np, nl, wf === 0), g_args)) ?? -1
+			);
 		},
 
 		to_locale_time(time: number): number {
-			const h = host();
-			return push(
-				h.toLocaleTime
-					? h.toLocaleTime(time, g_args)
-					: new Date(time).toLocaleTimeString(),
-				true,
-			);
+			const text = call((h) => {
+				if (h.toLocaleTime) {
+					return h.toLocaleTime(time, g_args);
+				}
+				return new Date(time).toLocaleTimeString();
+			});
+			return push(text ?? "", true);
 		},
 
 		to_locale_date(time: number): number {
-			const h = host();
-			return push(
-				h.toLocaleDate
-					? h.toLocaleDate(time, g_args)
-					: new Date(time).toLocaleDateString(),
-				true,
-			);
+			const text = call((h) => {
+				if (h.toLocaleDate) {
+					return h.toLocaleDate(time, g_args);
+				}
+				return new Date(time).toLocaleDateString();
+			});
+			return push(text ?? "", true);
 		},
 
 		utc_offset(time: number): number {
-			const h = host();
-			return h.utcOffset
-				? h.utcOffset(time, g_args)
-				: -new Date(time).getTimezoneOffset() * 60_000;
+			const offset = call((h) => {
+				if (h.utcOffset) {
+					return h.utcOffset(time, g_args);
+				}
+				return -new Date(time).getTimezoneOffset() * 60_000;
+			});
+			return offset ?? 0;
 		},
 
 		now(): number {
-			const h = host();
-			return h.now ? h.now(g_args) : Date.now();
+			const value = call((h) => {
+				if (h.now) {
+					return h.now(g_args);
+				}
+				return Date.now();
+			});
+			return value ?? 0;
 		},
 
 		random(): number {
-			const h = host();
-			return h.random ? h.random(g_args) : Math.random();
+			const value = call((h) => {
+				if (h.random) {
+					return h.random(g_args);
+				}
+				return Math.random();
+			});
+			return value ?? 0;
 		},
 	},
 };
@@ -193,6 +227,7 @@ let g_heap: undefined | Uint8Array;
 let g_host: undefined | RCBSHost<unknown>;
 let g_args: unknown;
 let g_busy: boolean = false;
+let g_intr: undefined | { error: unknown };
 
 interface RCBSInstance {
 	memory: WebAssembly.Memory;
@@ -257,8 +292,10 @@ export interface RCBSArgs {
  * - Other callbacks must not change chat variables during a render.
  * - Do not rely on side effects that depend on how many times `setChatVar` is called.
  *
- * A callback may throw on purpose to abort the render, for example to fall back to
- * another parser. The error is rethrown as-is from {@link rcbsChatParser}.
+ * A callback may throw to abort the render, for example to fall back to another
+ * parser. After a callback throws, no further callbacks are invoked. The engine still
+ * finishes the current render, discarding its output, before {@link rcbsChatParser}
+ * rethrows the original error unchanged.
  *
  * Delayed writes can be flushed mid-render, so some `setChatVar` calls may already
  * have reached the host before the error. A host that needs all-or-nothing writes
@@ -391,6 +428,18 @@ function host(): RCBSHost<unknown> {
 		throw new Error("RCBS: host is not initialized");
 	}
 	return g_host;
+}
+
+function call<T>(callback: (host: RCBSHost<unknown>) => T): undefined | T {
+	if (g_intr !== undefined) {
+		return undefined;
+	}
+	try {
+		return callback(host());
+	} catch (error) {
+		g_intr = { error };
+		return undefined;
+	}
 }
 
 function push(text: string, ctx = false): number {
@@ -566,9 +615,9 @@ export function dropPanpkaRcbs(): boolean {
  *   If a host callback throws, any unflushed `setChatVar` writes are lost.
  *   For budget and render errors, writes made before the error are still passed to
  *   `setChatVar`.
- *   Host callback errors and `WebAssembly.RuntimeError` discard the WASM instance
- *   for the next call; budget and render errors reuse it unless discarded to free
- *   memory.
+ *   A `WebAssembly.RuntimeError` causes the WASM instance to be discarded, so the
+ *   next call uses a new one. After any other error, the instance is reused unless it
+ *   is discarded to free memory.
  */
 export function rcbsChatParser<A extends RCBSArgs>(
 	text: string,
@@ -601,6 +650,9 @@ export function rcbsChatParser<A extends RCBSArgs>(
 		broken = true;
 		const status = inst.render(push(text), flags, depth, alloc);
 		broken = false;
+		if (g_intr !== undefined) {
+			throw g_intr.error;
+		}
 		switch (status) {
 			case STATUS_BORROWED:
 				return text;
@@ -613,6 +665,11 @@ export function rcbsChatParser<A extends RCBSArgs>(
 			default:
 				throw new Error(`RCBS: illegal status (got ${status})`);
 		}
+	} catch (error) {
+		if (g_intr !== undefined) {
+			throw g_intr.error;
+		}
+		throw error;
 	} finally {
 		if (broken) {
 			discard();
@@ -625,6 +682,7 @@ export function rcbsChatParser<A extends RCBSArgs>(
 			discard();
 		}
 		g_args = undefined;
+		g_intr = undefined;
 		g_busy = false;
 	}
 }

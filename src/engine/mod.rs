@@ -16,6 +16,33 @@ use crate::error::{Error, Result};
 use crate::input::{Context, Options, RISU_SCOPE_LIMIT};
 use crate::jsimpl::{JsStr, JsString};
 
+/// Renders a CBS template string `src` using `opt` and the host `ctx`.
+///
+/// If `src` contains no opening CBS delimiter (`{{`, `{#`) or angle-bracket
+/// alias (`<user>`, `<char>`, `<bot>`, ASCII case-insensitive), this returns
+/// `Ok(Cow::Borrowed(src))` without allocating or calling any [`Context`]
+/// method.
+///
+/// When `opt.var_writes` is [`VarWrites::Apply`](crate::VarWrites::Apply),
+/// [`Context::set_chat_var`] calls are applied immediately as tags are
+/// evaluated. If a later tag fails, earlier writes are not rolled back.
+///
+/// # Errors
+///
+/// - [`Error::DepthBudget`]: call-frame nesting exceeded
+///   [`Budget::depth`](crate::Budget::depth).
+/// - [`Error::AllocBudget`]: cumulative output and work budget exceeded
+///   [`Budget::alloc`](crate::Budget::alloc).
+/// - [`Error::Throw`]: returned when
+///   [`CompatFlags::render_throw`](crate::CompatFlags::render_throw) is `true`
+///   and an `element` or `getglobalvar` (with
+///   [`CompatFlags::leak_proto`](crate::CompatFlags::leak_proto)) tag yields a
+///   non-string value outside nested prompt and history renders.
+///
+/// # Panics
+///
+/// Panics if a rendered source or the accumulated output exceeds `u32::MAX`
+/// WTF-8 bytes.
 pub fn render<'src>(
 	src: &'src JsStr,
 	opt: &Options,

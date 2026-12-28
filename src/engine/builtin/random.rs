@@ -122,7 +122,7 @@ fn choose(
 	let count = args.clone().count();
 	let index = |len: usize| match opt.deterministic {
 		true => 0,
-		false => (rand * len as f64).floor() as usize,
+		false => ((rand * len as f64).floor() as usize).min(len.saturating_sub(1)),
 	};
 	let Some(first) = args.next() else {
 		return Eval::num(rand);
